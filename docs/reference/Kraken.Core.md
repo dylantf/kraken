@@ -1295,6 +1295,16 @@ Project a nullable scope through a whole-row projection. This keeps the left
 join all-NULL sentinel in one named operation instead of making callers unwrap
 a scope directly at a `select` site.
 
+### read_maybe
+
+```saga
+fun read_maybe : Nullable cols -> (cols -> input) -> Projection (Maybe a) where {input: ToSql a}
+```
+
+Project one SQL-like value from a nullable scope as `Maybe a`. This is the
+scalar sibling of `read_nullable`:
+`Db.read_maybe p (fun p -> p.title)` decodes `Maybe String`.
+
 ### read_preloaded
 
 ```saga
@@ -1505,4 +1515,3 @@ fun lead : input -> Window -> Sql (Maybe a) where {input: ToSql a, a: PgType}
 
 `LEAD(<input>) OVER (<window>)` — the value from the next row in the window
 (NULL on the last row, hence `Maybe a`).
-

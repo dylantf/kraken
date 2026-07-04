@@ -129,7 +129,19 @@ where_! (Db.is_null (Db.unwrap_cols p).id)
 select ({ id: u.id, name: u.name })
 ```
 
-Do not select the result of `unwrap_cols`; that bypasses the `Maybe` decode.
+For an individual selected column on the nullable side, make the nullability
+explicit:
+
+```saga
+select build Selection {
+  title: Db.read_maybe p (fun p -> p.title),
+}
+# { title: Maybe String }
+```
+
+Use `Db.coalesce (Db.unwrap_cols p).title "untitled"` instead when you want a
+non-null value with a default. Do not select the result of `unwrap_cols`
+directly; that bypasses the `Maybe` decode.
 
 ## Distinct
 

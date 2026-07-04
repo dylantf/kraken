@@ -261,10 +261,11 @@ as_nullable scope = Nullable scope
 #@ anti-join such as `is_null (unwrap_cols p).id`. SQL ignores result nullability
 #@ in those positions, so the plain columns are appropriate.
 #@
-#@ Do not use the result in `select`: it selects the columns as non-null and
-#@ turns a compile-time `Maybe` into a runtime decode error on absent rows. Join
-#@ `ON` clauses never need this — `inner_join!`/`left_join!` already pass their
-#@ callback the plain columns.
+#@ Do not select the unwrapped column directly: that decodes it as non-null and
+#@ turns absent joined rows into runtime decode errors. For scalar selections,
+#@ use `read_maybe`; for whole rows, use `read_nullable`. Join `ON` clauses never
+#@ need this — `inner_join!`/`left_join!` already pass their callback the plain
+#@ columns.
 pub fun unwrap_cols : Nullable cols -> cols
 unwrap_cols scope = case scope {
   Nullable inner -> inner
@@ -1475,6 +1476,16 @@ pub fun read_nullable : Nullable cols
   -> Projection (Maybe a)
 read_nullable scope project_scope =
   nullable_row (project_scope (unwrap_cols scope))
+
+#@ Project one SQL-like value from a nullable scope as `Maybe a`. This is the
+#@ scalar sibling of `read_nullable`:
+#@ `Db.read_maybe p (fun p -> p.title)` decodes `Maybe String`.
+pub fun read_maybe : Nullable cols
+  -> (cols -> input)
+  -> Projection (Maybe a)
+  where {input: ToSql a}
+read_maybe scope project_value =
+  read_nullable scope (fun cols -> read (project_value cols))
 
 #@ Project a preloaded relation field. It contributes the hidden parent-key column
 #@ and decodes through the relation data stitched in by the query executor.

@@ -62,10 +62,11 @@ users_without_posts_query () = Db.query (fun () -> {
 })
 ```
 
-`Db.unwrap_cols` is only for predicates, ordering, grouping, and expressions
-that need to point at the physical nullable-side columns. Do not select
-`Db.unwrap_cols p`; selecting the nullable scope itself is what gives `Maybe
-Post`.
+`Db.unwrap_cols` is for places that need to point at the physical
+nullable-side columns. Do not select an unwrapped column directly; use
+`Db.read_maybe p (fun p -> p.title)` to decode a nullable scalar, or
+`Db.coalesce (Db.unwrap_cols p).title "untitled"` to provide a default.
+Selecting a whole nullable row uses `Db.read_nullable p posts_row`.
 
 Often, `Db.not_exists` is a cleaner anti-join:
 

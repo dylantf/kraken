@@ -61,9 +61,15 @@ main () = {
   let tiers = Read.load_user_tiers conn with Db.pg_repo
   Read.print_rows tiers (fun r -> $"{show r.id}: {r.label} [{r.tier}]")
 
-  println "-- SQL fn: COALESCE post title off a left join --"
+  println "-- SQL fn: nullable post title off a left join --"
   let titles = Read.load_user_post_titles conn with Db.pg_repo
-  Read.print_rows titles (fun r -> $"{show r.id}: {r.title}")
+  Read.print_rows titles (fun r -> {
+    let title = case r.title {
+      Just value -> value
+      Nothing -> "<none>"
+    }
+    $"{show r.id}: {title}"
+  })
 
   println "-- CTE (WITH): authors with > 5 posts --"
   let prolific = Read.load_prolific_authors_cte conn with Db.pg_repo

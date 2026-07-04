@@ -193,9 +193,7 @@ impl Core.ColumnSet for Accounts {
     email: Db.col "email_address" source,
     status: Db.col "status" source,
   }
-  column_names a = [
-    Db.column_name "email" a.email,
-  ]
+  column_names a = [Db.column_name "email" a.email]
 }
 
 pub fun accounts : Db.Table Accounts
@@ -435,15 +433,15 @@ user_tier_query () = Db.query (fun () -> {
   }
 })
 
-# COALESCE off a left join: recover a non-null scalar the Nullable scope won't let
-# you select directly — unwrap to the plain column, default it.
-pub fun user_post_title_query : Unit -> Db.Prepared { id: Int, title: String }
+# Nullable scalar off a left join: unwrap to the physical column, then make the
+# result nullability explicit before selecting it.
+pub fun user_post_title_query : Unit -> Db.Prepared { id: Int, title: Maybe String }
 user_post_title_query () = Db.query (fun () -> {
   let u = from! users
   let p = left_join! posts (fun ps -> Db.eq_col ps.author_id u.id)
   select build Selection {
     id: Db.read u.id,
-    title: Db.read (Db.coalesce (Db.unwrap_cols p).title "(none)"),
+    title: Db.read_maybe p (fun ps -> ps.title),
   }
 })
 
@@ -699,7 +697,7 @@ pub fun load_user_tiers : Connection
 load_user_tiers conn = Db.all conn (user_tier_query ())
 
 pub fun load_user_post_titles : Connection
-  -> Result (List { id: Int, title: String }) Db.DbError
+  -> Result (List { id: Int, title: Maybe String }) Db.DbError
   needs {Repo}
 load_user_post_titles conn = Db.all conn (user_post_title_query ())
 
