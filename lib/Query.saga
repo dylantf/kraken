@@ -1185,6 +1185,45 @@ pub fun has_many : Table ccols
 has_many child_table child_projection parent_key child_fk =
   Relation (relation_def child_table child_projection parent_key child_fk)
 
+fun relation_through_def : Table jcols
+  -> Table ccols
+  -> (ccols -> Projection child)
+  -> (pcols -> pk)
+  -> (jcols -> jpk)
+  -> (jcols -> jck)
+  -> (ccols -> ck)
+  -> Core.TypeTag link
+  -> RelationDef pcols ccols child k
+  where {k: Core.PgType + Eq, link: Core.PgType, pk: ToSql k, jpk: ToSql k, jck: ToSql link, ck: ToSql link}
+relation_through_def join_table child_table child_projection parent_key join_parent_fk join_child_fk child_key _ = RelationDef {
+  parent_key: fun pc -> Core.as_sql (parent_key pc),
+  load_children: fun conn keys filter ->
+    {
+      let QueryStep run =
+        ((fun () ->
+          {
+            let join_cols = from! join_table
+            let child_cols =
+              inner_join! child_table (fun cols ->
+                Core.eq_col (join_child_fk join_cols) (child_key cols))
+            let key_pred = Core.in_ (join_parent_fk join_cols) keys
+            where_! (case filter {
+              Nothing -> key_pred
+              Just predicate -> and_ [key_pred, predicate child_cols]
+            })
+            (join_cols, child_cols)
+          }) ()
+          with collect_query)
+      let ((join_cols, child_cols), state) = run empty_state
+      let pair_projection =
+        Core.project_pair (Core.col_projection (Core.as_sql (join_parent_fk join_cols))) (child_projection child_cols)
+      case all conn (prepare pair_projection state) {
+        Err err -> Err err
+        Ok pairs -> Ok (group_pairs pairs)
+      }
+    },
+}
+
 #@ Define a many-to-many relation through a join table. The generated child query
 #@ selects each target child paired with the join row's parent foreign key:
 #@
@@ -1205,34 +1244,8 @@ pub fun has_many_through : Table jcols
   -> RelationThrough pcols jcols ccols child k link
   where {k: Core.PgType + Eq, link: Core.PgType, pk: ToSql k, jpk: ToSql k, jck: ToSql link, ck: ToSql link}
 has_many_through join_table child_table child_projection parent_key join_parent_fk join_child_fk child_key = {
-  let def = RelationDef {
-    parent_key: fun pc -> Core.as_sql (parent_key pc),
-    load_children: fun conn keys filter ->
-      {
-          let QueryStep run =
-            ((fun () ->
-              {
-                let join_cols = from! join_table
-                let child_cols =
-                  inner_join! child_table (fun cols ->
-                  Core.eq_col (join_child_fk join_cols) (child_key cols))
-              let key_pred = Core.in_ (join_parent_fk join_cols) keys
-              where_! (case filter {
-                Nothing -> key_pred
-                Just predicate -> and_ [key_pred, predicate child_cols]
-                })
-                (join_cols, child_cols)
-              }) ()
-            with collect_query)
-        let ((join_cols, child_cols), state) = run empty_state
-        let pair_projection =
-          Core.project_pair (Core.col_projection (Core.as_sql (join_parent_fk join_cols))) (child_projection child_cols)
-        case all conn (prepare pair_projection state) {
-          Err err -> Err err
-          Ok pairs -> Ok (group_pairs pairs)
-        }
-      },
-  }
+  let def =
+    relation_through_def join_table child_table child_projection parent_key join_parent_fk join_child_fk child_key (Core.TypeTag : Core.TypeTag link)
   RelationThrough def
 }
 
