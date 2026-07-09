@@ -243,6 +243,9 @@ fun unsafe_from_dynamic : Dynamic -> a
 @external("erlang", "kraken_unsafe", "slice_all_null")
 fun slice_all_null : Int -> Int -> Dynamic -> Bool
 
+@external("erlang", "kraken_unsafe", "partial_apply")
+fun partial_apply : (a -> b) -> (a -> b)
+
 #@ A column scope on the nullable side of a left join.
 #@
 #@ Wraps a table's column record. Because the joined row may be absent, selecting
@@ -690,7 +693,7 @@ projection_into constructor =
   Projection (ProjectionDef {
     selections: [],
     width: 0,
-    decode_at: fun _data _offset _row -> Ok (constructor, []),
+    decode_at: fun _data _offset _row -> Ok (partial_apply constructor, []),
   })
 
 #@ Feed one projected value into a projected constructor. The constructor projection
