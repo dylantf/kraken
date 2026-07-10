@@ -90,11 +90,14 @@ the relation automatically (and a to-many can't be mis-consumed as one).
 ```saga
 effect Repo {
   fun execute : Connection -> Prepared a -> Result (Returned Dynamic) QueryError
+  fun transaction : Connection -> Unit -> Result a e needs {Repo, Rollback e} -> Result a (TransactionError e)
 }
 ```
 
-The capability to execute a prepared query against a connection. Provide a
-handler (such as `pg_repo`) at the call boundary; tests can supply their own.
+The capability to execute prepared queries and transactions against explicit
+connections. Provide `postgres` at the application boundary; tests can supply
+their own handler. Keeping the connection explicit lets one handler serve any
+number of pools.
 
 ### QueryBuild
 
@@ -125,13 +128,14 @@ closure passed to `query`, in the order a SELECT reads.
 
 ## Handlers
 
-### pg_repo
+### postgres
 
 ```saga
-handler pg_repo for Repo needs {Postgres}
+handler postgres for Repo needs {Postgres, Transaction}
 ```
 
-The production `Repo` handler: runs each query against PostgreSQL via `Postgres`.
+The production `Repo` handler: runs queries through `Postgres` and transactions
+through saga_pgo's `Transaction` capability.
 
 ## Functions
 
@@ -346,11 +350,11 @@ p.title
 ### run
 
 ```saga
-fun run : Connection -> Prepared a -> Result (Returned Dynamic) QueryError needs {Postgres}
+fun run : Connection -> Prepared a -> Result (Returned Dynamic) QueryError needs {Repo}
 ```
 
-Execute a prepared query and return the raw, undecoded rows. Low-level: most
-callers want `all` or `one`, which decode through the `Repo` effect.
+Execute a prepared query and return the raw, undecoded rows through `Repo`.
+Low-level: most callers want `all` or `one`, which also decode the rows.
 
 ### all
 
@@ -507,7 +511,7 @@ fun preload_one_where : RelationOne pcols ccols child k -> pcols -> ccols -> Exp
 ### transaction
 
 ```saga
-fun transaction : Connection -> Unit -> Result a e needs {Repo, Rollback e} -> Result a (TransactionError e) needs {Transaction}
+fun transaction : Connection -> Unit -> Result a e needs {Repo, Rollback e} -> Result a (TransactionError e) needs {Repo}
 ```
 
 Run `body` inside a database transaction. Every Kraken operation the body
@@ -518,3 +522,5 @@ Body errors are returned as `RolledBack e`; failures before the body starts
 are returned as `TransactionFailed QueryError`. `rollback! e` is available
 inside the body for an early non-resuming rollback.
 
+A nested call fails with `TransactionFailed NestedTransaction` without disturbing
+the active outer transaction. Savepoint-based nesting is not currently supported.

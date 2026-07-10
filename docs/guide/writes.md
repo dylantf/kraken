@@ -35,7 +35,7 @@ record.
 Run a non-returning insert with `Db.exec`:
 
 ```saga
-Db.exec conn (insert_user_query ()) with Db.pg_repo
+Db.exec conn (insert_user_query ()) with {Db.postgres, pg_transaction, pg}
 ```
 
 ## Insert returning
@@ -234,7 +234,7 @@ Use a named constraint:
 Wrap several operations in `Db.transaction`:
 
 ```saga
-pub fun atomic_writes : Connection -> Result Int (Db.TransactionError Db.DbError) needs {Transaction}
+pub fun atomic_writes : Connection -> Result Int (Db.TransactionError Db.DbError) needs {Repo}
 atomic_writes conn = Db.transaction conn (fun () -> {
   let new_row = user_insert "Dave" 40
   case Db.exec conn (Db.insert users new_row) {
@@ -256,7 +256,7 @@ body starts, such as failing to begin the transaction, are returned as
 an early non-resuming rollback:
 
 ```saga
-import Kraken.Db (Rollback, Transaction)
+import Kraken.Db (Repo, Rollback)
 
 Db.transaction conn (fun () -> {
   if invalid then rollback! (Validation "bad data")
@@ -264,8 +264,12 @@ Db.transaction conn (fun () -> {
 })
 ```
 
-At the application boundary, provide `pg_transaction` and `pg`:
+At the application boundary, install the same handler used for ordinary queries:
 
 ```saga
-atomic_writes conn with {pg_transaction, pg}
+atomic_writes conn with {Db.postgres, pg_transaction, pg}
 ```
+
+`Db.transaction` called inside another `Db.transaction` fails with
+`TransactionFailed NestedTransaction`. Nested savepoints are not currently
+supported; the outer transaction remains active and usable.

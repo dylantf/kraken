@@ -277,8 +277,12 @@ Db.one conn prepared         # Result (Maybe a) DbError
 Db.exactly_one conn prepared # Result a DbError
 ```
 
-Provide the repo handler at the boundary:
+Provide the PostgreSQL handler once at the application boundary:
 
 ```saga
-Db.all conn (users_query ()) with Db.pg_repo
+Db.all conn (users_query ()) with {Db.postgres, pg_transaction, pg}
 ```
+
+Application query functions require only `{Repo}`. The explicit `Connection`
+chooses the database, so one handler can serve primary, replica, and analytics
+pools.

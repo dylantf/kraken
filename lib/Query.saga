@@ -30,7 +30,9 @@ import SagaPgo (
   Transaction,
   Rollback,
   TransactionError,
+  TransactionFailed,
   QueryError,
+  NestedTransaction,
   Returned
 )
 import SagaPgo as Pgo
@@ -159,16 +161,38 @@ pub type DbError =
   | ExpectedOneRow Int
   deriving (Debug)
 
-#@ The capability to execute a prepared query against a connection. Provide a
-#@ handler (such as `pg_repo`) at the call boundary; tests can supply their own.
+#@ The capability to execute prepared queries and transactions against explicit
+#@ connections. Provide `postgres` at the application boundary; tests can supply
+#@ their own handler. Keeping the connection explicit lets one handler serve any
+#@ number of pools.
 pub effect Repo {
   fun execute : Connection -> Prepared a -> Result (Returned Dynamic) QueryError
+  fun transaction : Connection
+    -> (Unit -> Result a e needs {Repo, Rollback e})
+    -> Result a (TransactionError e)
 }
 
-#@ The production `Repo` handler: runs each query against PostgreSQL via `Postgres`.
-pub handler pg_repo for Repo needs {Postgres} {
+# The handler installed around a transaction body. Query execution still delegates
+# to Postgres, while another transaction request is rejected before it can disturb
+# the active saga_pgo transaction connection.
+handler postgres_transaction_body for Repo needs {Postgres} {
   execute conn prepared = {
-    let result = run conn prepared
+    let result = execute_postgres conn prepared
+    resume result
+  }
+  transaction _conn _body = resume Err (TransactionFailed NestedTransaction)
+}
+
+#@ The production `Repo` handler. Query execution delegates to `Postgres`, while
+#@ transactions delegate to saga_pgo and install the transaction-body handler so
+#@ every Kraken operation joins the checked-out transaction connection.
+pub handler postgres for Repo needs {Postgres, Transaction} {
+  execute conn prepared = {
+    let result = execute_postgres conn prepared
+    resume result
+  }
+  transaction conn body = {
+    let result = Pgo.transaction conn (fun () -> body () with postgres_transaction_body)
     resume result
   }
 }
@@ -991,14 +1015,20 @@ pub fun scalar_subquery_maybe : (Unit -> col needs {QueryBuild})
   where {col: ToSql a, a: Core.PgType}
 scalar_subquery_maybe make = Core.sql_from_frag (scalar_subquery_frag make)
 
-#@ Execute a prepared query and return the raw, undecoded rows. Low-level: most
-#@ callers want `all` or `one`, which decode through the `Repo` effect.
-pub fun run : Connection -> Prepared a -> Result (Returned Dynamic) QueryError
+# Execute a prepared query directly through saga_pgo. Kept private so every
+# public Kraken execution path goes through `Repo`.
+fun execute_postgres : Connection -> Prepared a -> Result (Returned Dynamic) QueryError
   needs {Postgres}
-run conn prepared =
+execute_postgres conn prepared =
   Pgo.sql prepared.sql
   |> Pgo.bind_values prepared.params
   |> Pgo.execute conn
+
+#@ Execute a prepared query and return the raw, undecoded rows through `Repo`.
+#@ Low-level: most callers want `all` or `one`, which also decode the rows.
+pub fun run : Connection -> Prepared a -> Result (Returned Dynamic) QueryError
+  needs {Repo}
+run conn prepared = execute! conn prepared
 
 #@ Execute a prepared query and decode every row into an `a`. Returns `DbError` if
 #@ the query fails or any row fails to decode.
@@ -1472,8 +1502,8 @@ load_rel_entries conn specs rows slots = case specs {
 pub fun transaction : Connection
   -> (Unit -> Result a e needs {Repo, Rollback e})
   -> Result a (TransactionError e)
-  needs {Transaction}
-transaction conn body = Pgo.transaction conn (fun () -> body () with pg_repo)
+  needs {Repo}
+transaction conn body = transaction! conn body
 
 # Decode every row with the given relation data (the second pass when relations are
 # present, or the only pass with `empty_rel_data` when there are none). The relation

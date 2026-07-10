@@ -22,7 +22,7 @@ replaced by:
   `Nullable`, `Array`, `Jsonb`, `Selectable`/`Projection`, typed SQL
   expressions, predicates, ordering, grouping, aggregates.
 - `Kraken.Query` — the `QueryBuild` effect, rendering, `Prepared`, `Repo` /
-  `pg_repo`, and `all` / `one` / `run` / `into`.
+  `postgres`, and `all` / `one` / `run` / `into`.
 
 **Nullability comes from exactly two places: the schema and the join kind.**
 
@@ -101,7 +101,7 @@ Current module layout (see the Update section above):
   - `QueryBuild`
   - query collection/rendering
   - prepared queries
-  - execution helpers and `pg_repo`
+  - execution helpers and `postgres`
 
 The demo keeps the app in `src/Main.saga` and the library modules under `lib/`.
 
@@ -1223,12 +1223,12 @@ Staging ladder (stop where cost/benefit feels right):
 
 ## Tier 8: Transactions
 
-**Done (2026-06-19).** `Query.transaction conn body` runs a closure atomically,
-committing on `Ok` and rolling back on `Err`. It's a thin wrapper over
-`SagaPgo.transaction` — **no direct Erlang/pgo bridging** (per the saga_pgo
-transaction guide, the library already drives the BEGIN/COMMIT/ROLLBACK lifecycle
-and routes every `Postgres` op on the same connection into the transaction via
-pgo's process dictionary).
+**Done (2026-06-19; consolidated 2026-07-10).** `Query.transaction conn body`
+runs a closure atomically, committing on `Ok` and rolling back on `Err`. Query
+execution and transaction control are both operations of Kraken's application-
+facing `Repo` effect. The production `postgres` handler delegates the lifecycle to
+`SagaPgo.transaction`, which routes every `Postgres` operation on the same
+connection into the transaction via pgo's process dictionary.
 
 Final shape:
 
@@ -1236,7 +1236,7 @@ Final shape:
 pub fun transaction : Connection
   -> (Unit -> Result a e needs {Repo, Rollback e})
   -> Result a (TransactionError e)
-  needs {Transaction}
+  needs {Repo}
 
 Query.transaction conn (fun () -> {
   case Db.exec conn (Db.insert users new_row) {
@@ -1249,12 +1249,13 @@ Query.transaction conn (fun () -> {
 
 Resolved design decisions:
 
-- **Not its own effect.** `transaction` is a plain function over saga_pgo's
-  `Postgres` + `Transaction` effects. It provides `pg_repo` *inside* the body, so
-  the body uses the ordinary Kraken `Repo` API (`all`/`one`/`exec`/the DML
-  helpers) and those calls auto-join the transaction. The boundary therefore needs
-  `{Postgres, Transaction}` (wire `with {pg_transaction, pg, ...}` — dependent
-  handler first), not `Repo`.
+- **One application-facing effect.** `Repo` owns both execution and transaction
+  operations. Its production `postgres` handler needs saga_pgo's `{Postgres,
+  Transaction}` internally, so application functions mention only `{Repo}`. Wire
+  the root as `with {Db.postgres, pg_transaction, pg, ...}`.
+- **Connections stay explicit.** The same handler can execute against multiple
+  pools; the `Connection` argument identifies primary, replica, analytics, or
+  another database at each call.
 - **Transaction error shape.** saga_pgo returns `TransactionError e`:
   `TransactionFailed QueryError` for failures before the body starts, and
   `RolledBack e` for body errors or explicit `rollback! e`. Kraken can therefore
@@ -1264,8 +1265,9 @@ Resolved design decisions:
   captured inside the body escape and run later — its re-invocation happens after
   commit/rollback, outside the transaction.
 
-Still open (later refinements): savepoints / nested transactions, isolation-level
-configuration.
+Nested transactions are rejected as `TransactionFailed NestedTransaction`
+without disturbing the outer transaction. Savepoints and isolation-level
+configuration remain later refinements.
 
 ## Dynamic queries (ran down 2026-06-20)
 
