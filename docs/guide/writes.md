@@ -35,7 +35,7 @@ record.
 Run a non-returning insert with `Db.exec`:
 
 ```saga
-Db.exec conn (insert_user_query ()) with {Db.postgres, pg_transaction, pg}
+Db.exec conn (insert_user_query ()) with Db.postgres_repo
 ```
 
 ## Insert returning
@@ -267,7 +267,7 @@ Db.transaction conn (fun () -> {
 At the application boundary, install the same handler used for ordinary queries:
 
 ```saga
-atomic_writes conn with {Db.postgres, pg_transaction, pg}
+atomic_writes conn with Db.postgres_repo
 ```
 
 `Db.transaction` called inside another `Db.transaction` fails with

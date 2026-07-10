@@ -4,7 +4,7 @@ import Std.IO (console, Stdio)
 import Kraken.Db
 import Kraken.Query
 import Read (User)
-import SagaPgo (Connection, connect, default_config, pg, pg_transaction)
+import SagaPgo (Connection, connect, default_config)
 import Write
 
 main () = {
@@ -146,4 +146,4 @@ main () = {
     Ok affected -> println $"committed: {show affected} rows affected"
     Err err -> println ("transaction failed: " <> debug err)
   }
-} with {Db.postgres, pg_transaction, pg, console}
+} with {Db.postgres_repo, console}

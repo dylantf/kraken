@@ -33,7 +33,9 @@ import SagaPgo (
   TransactionFailed,
   QueryError,
   NestedTransaction,
-  Returned
+  Returned,
+  pg,
+  pg_transaction
 )
 import SagaPgo as Pgo
 import SagaPgo.Types (Value)
@@ -162,9 +164,9 @@ pub type DbError =
   deriving (Debug)
 
 #@ The capability to execute prepared queries and transactions against explicit
-#@ connections. Provide `postgres` at the application boundary; tests can supply
-#@ their own handler. Keeping the connection explicit lets one handler serve any
-#@ number of pools.
+#@ connections. Provide `postgres_repo` at the application boundary; tests can
+#@ supply their own handler. Keeping the connection explicit lets one handler
+#@ serve any number of pools.
 pub effect Repo {
   fun execute : Connection -> Prepared a -> Result (Returned Dynamic) QueryError
   fun transaction : Connection
@@ -183,16 +185,16 @@ handler postgres_transaction_body for Repo needs {Postgres} {
   transaction _conn _body = resume Err (TransactionFailed NestedTransaction)
 }
 
-#@ The production `Repo` handler. Query execution delegates to `Postgres`, while
-#@ transactions delegate to saga_pgo and install the transaction-body handler so
-#@ every Kraken operation joins the checked-out transaction connection.
-pub handler postgres for Repo needs {Postgres, Transaction} {
+#@ The production `Repo` handler. It contains saga_pgo's handlers internally, so
+#@ applications install this one Kraken-shaped handler for both query execution
+#@ and transactions.
+pub handler postgres_repo for Repo {
   execute conn prepared = {
-    let result = execute_postgres conn prepared
+    let result = execute_postgres conn prepared with pg
     resume result
   }
   transaction conn body = {
-    let result = Pgo.transaction conn (fun () -> body () with postgres_transaction_body)
+    let result = Pgo.transaction conn (fun () -> body () with postgres_transaction_body) with {pg_transaction, pg}
     resume result
   }
 }

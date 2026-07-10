@@ -95,9 +95,9 @@ effect Repo {
 ```
 
 The capability to execute prepared queries and transactions against explicit
-connections. Provide `postgres` at the application boundary; tests can supply
-their own handler. Keeping the connection explicit lets one handler serve any
-number of pools.
+connections. Provide `postgres_repo` at the application boundary; tests can
+supply their own handler. Keeping the connection explicit lets one handler serve
+any number of pools.
 
 ### QueryBuild
 
@@ -128,14 +128,14 @@ closure passed to `query`, in the order a SELECT reads.
 
 ## Handlers
 
-### postgres
+### postgres_repo
 
 ```saga
-handler postgres for Repo needs {Postgres, Transaction}
+handler postgres_repo for Repo
 ```
 
-The production `Repo` handler: runs queries through `Postgres` and transactions
-through saga_pgo's `Transaction` capability.
+The production `Repo` handler. It contains saga_pgo's PostgreSQL and transaction
+handlers internally, so applications install only this Kraken-shaped handler.
 
 ## Functions
 

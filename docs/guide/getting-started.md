@@ -211,12 +211,12 @@ pub fun load_users : Connection
 load_users conn = Db.all conn (users_query ())
 ```
 
-At the application boundary, provide Kraken's PostgreSQL handler once. It covers
-both query execution and transactions; saga_pgo's handlers satisfy its internal
-dependencies:
+At the application boundary, provide Kraken's PostgreSQL-backed repo handler once.
+It covers both query execution and transactions and keeps saga_pgo's lower-level
+handlers internal:
 
 ```saga
-main () = load_users conn with {Db.postgres, pg_transaction, pg}
+main () = load_users conn with Db.postgres_repo
 ```
 
 The `Connection` stays explicit, so the same handler can execute against several

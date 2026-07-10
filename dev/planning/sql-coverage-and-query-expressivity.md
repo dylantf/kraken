@@ -22,7 +22,7 @@ replaced by:
   `Nullable`, `Array`, `Jsonb`, `Selectable`/`Projection`, typed SQL
   expressions, predicates, ordering, grouping, aggregates.
 - `Kraken.Query` — the `QueryBuild` effect, rendering, `Prepared`, `Repo` /
-  `postgres`, and `all` / `one` / `run` / `into`.
+  `postgres_repo`, and `all` / `one` / `run` / `into`.
 
 **Nullability comes from exactly two places: the schema and the join kind.**
 
@@ -101,7 +101,7 @@ Current module layout (see the Update section above):
   - `QueryBuild`
   - query collection/rendering
   - prepared queries
-  - execution helpers and `postgres`
+  - execution helpers and `postgres_repo`
 
 The demo keeps the app in `src/Main.saga` and the library modules under `lib/`.
 
@@ -1226,9 +1226,10 @@ Staging ladder (stop where cost/benefit feels right):
 **Done (2026-06-19; consolidated 2026-07-10).** `Query.transaction conn body`
 runs a closure atomically, committing on `Ok` and rolling back on `Err`. Query
 execution and transaction control are both operations of Kraken's application-
-facing `Repo` effect. The production `postgres` handler delegates the lifecycle to
-`SagaPgo.transaction`, which routes every `Postgres` operation on the same
-connection into the transaction via pgo's process dictionary.
+facing `Repo` effect. The production `postgres_repo` handler contains saga_pgo's
+query and transaction handlers and delegates the lifecycle to
+`SagaPgo.transaction`, which routes every operation on the same connection into
+the transaction via pgo's process dictionary.
 
 Final shape:
 
@@ -1250,9 +1251,9 @@ Query.transaction conn (fun () -> {
 Resolved design decisions:
 
 - **One application-facing effect.** `Repo` owns both execution and transaction
-  operations. Its production `postgres` handler needs saga_pgo's `{Postgres,
-  Transaction}` internally, so application functions mention only `{Repo}`. Wire
-  the root as `with {Db.postgres, pg_transaction, pg, ...}`.
+  operations. Its production `postgres_repo` handler installs saga_pgo's query
+  and transaction handlers internally, so application functions mention only
+  `{Repo}` and the root installs only `with Db.postgres_repo`.
 - **Connections stay explicit.** The same handler can execute against multiple
   pools; the `Connection` argument identifies primary, replica, analytics, or
   another database at each call.

@@ -280,7 +280,7 @@ Db.exactly_one conn prepared # Result a DbError
 Provide the PostgreSQL handler once at the application boundary:
 
 ```saga
-Db.all conn (users_query ()) with {Db.postgres, pg_transaction, pg}
+Db.all conn (users_query ()) with Db.postgres_repo
 ```
 
 Application query functions require only `{Repo}`. The explicit `Connection`
