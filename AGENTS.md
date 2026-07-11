@@ -52,8 +52,8 @@ left-joined column in a predicate/order use `Db.unwrap_cols` — **never in
 
 ## Saga language
 
-- **Production handler**: `Db.postgres_repo` internally contains saga_pgo's query
-  and transaction handlers. Applications install only `with Db.postgres_repo`
-  (alongside unrelated handlers such as `console`).
+- **Production handler**: `Db.postgres_repo connection` returns a connection-bound
+  handler containing saga_pgo's query and transaction handlers. Applications
+  install that one value (alongside unrelated handlers such as `console`).
 - The Erlang FFI uses `@external("erlang", mod, fun)`; pgo represents SQL `NULL`
   as the atom `null`.

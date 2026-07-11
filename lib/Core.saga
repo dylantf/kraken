@@ -19,8 +19,6 @@ import Std.Dynamic (
 import SagaJson as Json
 import SagaJson.Decode (FromJson, deserialize)
 import SagaJson.Encode (ToJson, serialize)
-import SagaPgo (Connection, Postgres, QueryError, Returned)
-import SagaPgo as Pgo
 import SagaPgo.Types (Value)
 import SagaPgo.Types as T
 

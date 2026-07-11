@@ -89,15 +89,19 @@ the relation automatically (and a to-many can't be mis-consumed as one).
 
 ```saga
 effect Repo {
-  fun execute : Connection -> Prepared a -> Result (Returned Dynamic) QueryError
-  fun transaction : Connection -> Unit -> Result a e needs {Repo, Rollback e} -> Result a (TransactionError e)
+  fun run : Prepared a -> Result (Returned Dynamic) QueryError
+  fun all : Prepared a -> Result (List a) DbError
+  fun one : Prepared a -> Result (Maybe a) DbError
+  fun exactly_one : Prepared a -> Result a DbError
+  fun exec : Prepared Unit -> Result Int DbError
+  fun transaction : Unit -> Result a e needs {Rollback e, ..r} -> Result a (TransactionError e) needs {..r}
 }
 ```
 
-The capability to execute prepared queries and transactions against explicit
-connections. Provide `postgres_repo` at the application boundary; tests can
-supply their own handler. Keeping the connection explicit lets one handler serve
-any number of pools.
+A complete database repository. Production handlers capture their connection,
+so application code performs queries and transactions through this one
+connectionless capability. Applications with multiple databases can copy the
+interface into distinct nominal effects with `neweffect`.
 
 ### QueryBuild
 
@@ -128,14 +132,15 @@ closure passed to `query`, in the order a SELECT reads.
 
 ## Handlers
 
-### postgres_repo
+### empty_repo
 
 ```saga
-handler postgres_repo for Repo
+handler empty_repo for Repo
 ```
 
-The production `Repo` handler. It contains saga_pgo's PostgreSQL and transaction
-handlers internally, so applications install only this Kraken-shaped handler.
+A deterministic repository for unit tests. It never opens a connection or
+interprets SQL: reads are empty, writes affect zero rows, and transaction bodies
+execute with ordinary rollback semantics.
 
 ## Functions
 
@@ -149,6 +154,26 @@ A no-op prepared statement: executing it touches no rows and returns none,
 without hitting the database. Polymorphic in the row type, so it serves both
 `Prepared Unit` (non-returning) and `Prepared row` (returning) empty batches.
 Its `decode` is never invoked (there are no rows), so it just reports an error.
+
+### postgres_repo
+
+```saga
+fun postgres_repo : Connection -> Handler Repo
+```
+
+Build a production repository backed by `conn`. The returned handler contains
+saga_pgo's query and transaction handlers; application code installs only this
+one connection-bound Kraken handler.
+
+### rejecting_repo
+
+```saga
+fun rejecting_repo : String -> Handler Repo
+```
+
+Build a test repository that panics as soon as any database operation is
+attempted. Transaction callbacks still run, making this useful for asserting
+that validation or authorization exits before touching the database.
 
 ### select
 
@@ -350,50 +375,48 @@ p.title
 ### run
 
 ```saga
-fun run : Connection -> Prepared a -> Result (Returned Dynamic) QueryError needs {Repo}
+fun run : Prepared a -> Result (Returned Dynamic) QueryError needs {Repo}
 ```
 
-Execute a prepared query and return the raw, undecoded rows through `Repo`.
-Low-level: most callers want `all` or `one`, which also decode the rows.
+Execute a prepared query and return its raw, undecoded rows through `Repo`.
+Low-level: most callers want `all` or `one`, which also decode rows.
 
 ### all
 
 ```saga
-fun all : Connection -> Prepared a -> Result (List a) DbError needs {Repo}
+fun all : Prepared a -> Result (List a) DbError needs {Repo}
 ```
 
-Execute a prepared query and decode every row into an `a`. Returns `DbError` if
-the query fails or any row fails to decode.
-
-When the query has `preload`ed relations, decoding runs in two passes: the first
-decodes one row to locate each relation's parent-key column, then every relation's
-children are batch-loaded (one extra query per relation) and grouped, and the
-second pass resolves each relation slot to its matching children. This is the
-classic preload — one query per relation level, never N+1.
+Execute a prepared query and decode every returned row. When the query contains
+preloaded relations, `all` runs one batched child query per relation level and
+stitches the children into their parent rows without an N+1 query pattern.
 
 ### one
 
 ```saga
-fun one : Connection -> Prepared a -> Result (Maybe a) DbError needs {Repo}
+fun one : Prepared a -> Result (Maybe a) DbError needs {Repo}
 ```
 
-Execute a prepared query and decode the first row, if any. Returns `Ok Nothing`
-when the result set is empty. For a query with `preload`ed relations, children are
-loaded only for the returned row, not for every row the query matched. (The query
-itself still runs unbounded — add `limit! 1` if you want the database to stop at
-one row too.)
+Execute a prepared query and decode the first row, if one exists. For a query
+with preloaded relations, children are loaded only for the retained row.
 
 ### exactly_one
 
 ```saga
-fun exactly_one : Connection -> Prepared a -> Result a DbError needs {Repo}
+fun exactly_one : Prepared a -> Result a DbError needs {Repo}
 ```
 
-Execute a prepared query expecting *exactly one* row. Unlike `one` (which yields
-`Maybe`), this fails with `ExpectedOneRow n` when the result set is empty or has
-more than one row — for queries where any other count is a real error (a lookup
-by primary key, an aggregate, a `RETURNING` from a single-row write). The row count
-is checked before decoding, so a wrong count never loads relations or decodes rows.
+Execute a prepared query expecting exactly one row. Returns `ExpectedOneRow n`
+before decoding or loading relations when the result count is not one.
+
+### exec
+
+```saga
+fun exec : Prepared Unit -> Result Int DbError needs {Repo}
+```
+
+Execute a non-returning statement and return its affected-row count. Statements
+with `RETURNING` should instead be decoded with `all`, `one`, or `exactly_one`.
 
 ### has_many
 
@@ -511,16 +534,13 @@ fun preload_one_where : RelationOne pcols ccols child k -> pcols -> ccols -> Exp
 ### transaction
 
 ```saga
-fun transaction : Connection -> Unit -> Result a e needs {Repo, Rollback e} -> Result a (TransactionError e) needs {Repo}
+fun transaction : Unit -> Result a e needs {Repo, Rollback e, ..r} -> Result a (TransactionError e) needs {Repo, ..r}
 ```
 
 Run `body` inside a database transaction. Every Kraken operation the body
-performs against `conn` automatically joins the transaction. The transaction
+performs automatically joins the repository's transaction. The transaction
 commits if `body` returns `Ok` and rolls back if it returns `Err`.
 
 Body errors are returned as `RolledBack e`; failures before the body starts
 are returned as `TransactionFailed QueryError`. `rollback! e` is available
 inside the body for an early non-resuming rollback.
-
-A nested call fails with `TransactionFailed NestedTransaction` without disturbing
-the active outer transaction. Savepoint-based nesting is not currently supported.

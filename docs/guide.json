@@ -13,6 +13,12 @@
       "group": "guide"
     },
     {
+      "slug": "repositories",
+      "title": "Repositories",
+      "description": "Connection-bound handlers, nominal multi-database effects, transactions, and test backends.",
+      "group": "guide"
+    },
+    {
       "slug": "queries",
       "title": "Queries",
       "description": "from, select, joins, dynamic filters, grouping, subqueries, CTEs, and execution.",

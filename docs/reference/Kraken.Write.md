@@ -366,13 +366,3 @@ fun delete_returning : Table cols -> cols -> Expr -> cols -> Projection row -> P
 Like `delete`, but appends a `RETURNING` clause built from the projection
 callback. Returns a `Prepared row`; run it with `Db.all` / `Db.one`.
 
-### exec
-
-```saga
-fun exec : Connection -> Prepared Unit -> Result Int DbError needs {Repo}
-```
-
-Execute a non-returning DML statement and return the number of affected rows.
-For statements with `RETURNING`, decode rows with `Db.all` / `Db.one`
-instead.
-

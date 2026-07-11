@@ -33,7 +33,6 @@ Most examples assume this import set:
 ```saga
 import Kraken.Db (QueryBuild, Repo, select)
 import Kraken.Query
-import SagaPgo (Connection)
 ```
 
 ## Define a table
@@ -202,26 +201,67 @@ active_users () = Db.query (fun () -> {
 
 ## Execute
 
-Use `Db.all`, `Db.one`, or `Db.exactly_one` with a `Connection`.
+Use `Db.all`, `Db.one`, or `Db.exactly_one` through the ambient repository:
 
 ```saga
-pub fun load_users : Connection
+pub fun load_users : Unit
   -> Result (List { id: Int, name: String, age: Int }) Db.DbError
   needs {Repo}
-load_users conn = Db.all conn (users_query ())
+load_users () = Db.all (users_query ())
 ```
 
-At the application boundary, provide Kraken's PostgreSQL-backed repo handler once.
-It covers both query execution and transactions and keeps saga_pgo's lower-level
-handlers internal:
+At the application boundary, create a connection-bound PostgreSQL repository and
+install it once. It covers reads, writes, relation preloads, and transactions while
+keeping saga_pgo's lower-level handlers internal:
 
 ```saga
-main () = load_users conn with Db.postgres_repo
+main () = {
+  let connection = SagaPgo.connect config
+  let repo = Db.postgres_repo connection
+  load_users () with repo
+}
 ```
 
-The `Connection` stays explicit, so the same handler can execute against several
-pools: `Db.all primary query` and `Db.all analytics report` both need only
-`{Repo}`.
+The handler owns the connection. Ordinary application functions depend only on
+`{Repo}` and do not thread a pool through every call.
+
+### Multiple repositories
+
+A single-database application can use `Db.Repo` directly. When an application
+needs distinct databases, mint nominal copies of its interface:
+
+```saga
+pub neweffect AuthRepo = Db.Repo
+pub neweffect DataRepo = Db.Repo
+```
+
+These effects are deliberately unrelated: `AuthRepo` does not satisfy `Db.Repo`.
+Define an application-owned adapter for each one, delegating every operation to a
+concrete `Handler Db.Repo`. Domain code then calls the copied operations directly:
+
+```saga
+fun find_user : Int -> Result (Maybe User) Db.DbError needs {AuthRepo}
+find_user id = AuthRepo.one! (user_query id)
+
+fun dashboard : Int -> Response needs {AuthRepo, DataRepo}
+dashboard id = {
+  let user = find_user id
+  let activity = DataRepo.all! (activity_query id)
+  render_dashboard user activity
+}
+```
+
+At the root, adapt independently captured backends and install both handlers:
+
+```saga
+let auth = auth_repo (Db.postgres_repo auth_connection)
+let data = data_repo (Db.postgres_repo data_connection)
+dashboard id with {auth, data}
+```
+
+Keep concrete handlers at composition boundaries. Tests can replace either backend
+with `Db.empty_repo`, `Db.rejecting_repo "unexpected database call"`, or another
+`Db.postgres_repo test_connection` without changing domain functions.
 
 ## Inspect SQL
 
@@ -240,6 +280,8 @@ numbers parameters at render time, so nested subqueries and CTEs still produce
 ## Next
 
 - [Schema](schema.md) explains the table setup and insert shapes.
+- [Repositories](repositories.md) covers production wiring, nominal
+  multi-database effects, transactions, and test handlers.
 - [Queries](queries.md) covers joins, grouping, subqueries, CTEs, and execution.
 - [Expressions](expressions.md) covers predicates, raw SQL, JSONB, arrays, and
   window functions.
