@@ -88,6 +88,9 @@ let data = data_repo (Db.postgres_repo data_connection)
 dashboard user_id with {auth, data}
 ```
 
+If two connections target the same PostgreSQL database, give their saga_pgo
+configs distinct `pool_name` values before calling `connect`.
+
 A route may require both effects, but a transaction belongs to exactly one
 repository. Kraken does not imply a distributed transaction across two databases.
 
