@@ -10,7 +10,7 @@ import Kraken.Db (
   Selection,
 )
 import Read (users, accounts, User, Users, Accounts, Active, users_insert_writer, users_save_writer, users_row)
-import SagaPgo (Connection, QueryError)
+import SagaPgo (QueryError)
 
 pub record InsertedId {
   id: Int,
@@ -91,9 +91,9 @@ bump_age_returning () =
   }) users_row
 
 # Run an INSERT ... RETURNING and decode the single row back.
-pub fun run_insert_returning : Connection -> Result (Maybe User) DbError
+pub fun run_insert_returning : Unit -> Result (Maybe User) DbError
   needs {Repo}
-run_insert_returning conn = Db.one conn (insert_user_returning ())
+run_insert_returning () = Db.one (insert_user_returning ())
 
 # Upsert: insert, or on a primary-key collision overwrite name/age with the new
 # values. Provides the id so the conflict can actually fire.
@@ -150,20 +150,20 @@ insert_user_if_new_returning () = {
 }
 
 # Run an upsert-returning and decode the resulting row.
-pub fun run_upsert_returning : Connection -> Result (Maybe User) DbError
+pub fun run_upsert_returning : Unit -> Result (Maybe User) DbError
   needs {Repo}
-run_upsert_returning conn = Db.one conn (upsert_user_returning ())
+run_upsert_returning () = Db.one (upsert_user_returning ())
 
 # Atomic multi-statement write: insert a user and bump another's age in one
 # transaction. Both commit together, or — if either op fails — both roll back.
 # Returns the total number of affected rows. Queries and transaction control share
 # the same application-facing `Repo` capability.
-pub fun atomic_writes : Connection -> Result Int (TransactionError DbError) needs {Repo}
-atomic_writes conn = Db.transaction conn (fun () -> {
+pub fun atomic_writes : Unit -> Result Int (TransactionError DbError) needs {Repo}
+atomic_writes () = Db.transaction (fun () -> {
   let new_row = { name: "Dave", age: 40 }
-  case Db.exec conn (Db.insert_with_writer users users_insert_writer new_row) {
+  case Db.exec (Db.insert_with_writer users users_insert_writer new_row) {
     Err err -> Err err
-    Ok inserted -> case Db.exec conn (bump_age_query ()) {
+    Ok inserted -> case Db.exec (bump_age_query ()) {
       Err err -> Err err
       Ok bumped -> Ok (inserted + bumped)
     }
@@ -172,11 +172,11 @@ atomic_writes conn = Db.transaction conn (fun () -> {
 
 # Rollback path: the INSERT itself succeeds, but the body returns Err, so the
 # transaction rolls back and the row never persists.
-pub fun rolled_back_write : Connection -> QueryError -> Result Unit (TransactionError DbError)
+pub fun rolled_back_write : QueryError -> Result Unit (TransactionError DbError)
   needs {Repo}
-rolled_back_write conn abort = Db.transaction conn (fun () -> {
+rolled_back_write abort = Db.transaction (fun () -> {
   let new_row = { name: "Ghost", age: 99 }
-  case Db.exec conn (Db.insert_with_writer users users_insert_writer new_row) {
+  case Db.exec (Db.insert_with_writer users users_insert_writer new_row) {
     Err err -> Err err
     Ok _ -> Err (QueryFailed abort)
   }
@@ -197,8 +197,8 @@ save_user_query user = Db.update_all users users_save_writer user
 pub fun delete_user_query : Unit -> Prepared Unit
 delete_user_query () = Db.delete users (fun u -> Db.eq u.id 999)
 
-pub fun run_bump_age : Connection -> Result Int DbError needs {Repo}
-run_bump_age conn = Db.exec conn (bump_age_query ())
+pub fun run_bump_age : Unit -> Result Int DbError needs {Repo}
+run_bump_age () = Db.exec (bump_age_query ())
 
-pub fun run_delete_user : Connection -> Result Int DbError needs {Repo}
-run_delete_user conn = Db.exec conn (delete_user_query ())
+pub fun run_delete_user : Unit -> Result Int DbError needs {Repo}
+run_delete_user () = Db.exec (delete_user_query ())

@@ -411,10 +411,11 @@ predicates and ordering (`where_!`, `order_by!`, `having!`) — most commonly an
 anti-join such as `is_null (unwrap_cols p).id`. SQL ignores result nullability
 in those positions, so the plain columns are appropriate.
 
-Do not use the result in `select`: it selects the columns as non-null and
-turns a compile-time `Maybe` into a runtime decode error on absent rows. Join
-`ON` clauses never need this — `inner_join!`/`left_join!` already pass their
-callback the plain columns.
+Do not select the unwrapped column directly: that decodes it as non-null and
+turns absent joined rows into runtime decode errors. For scalar selections,
+use `read_maybe`; for whole rows, use `read_nullable`. Join `ON` clauses never
+need this — `inner_join!`/`left_join!` already pass their callback the plain
+columns.
 
 ### key
 
@@ -1298,7 +1299,7 @@ a scope directly at a `select` site.
 ### read_maybe
 
 ```saga
-fun read_maybe : Nullable cols -> (cols -> input) -> Projection (Maybe a) where {input: ToSql a}
+fun read_maybe : Nullable cols -> cols -> input -> Projection (Maybe a) where {input: ToSql a}
 ```
 
 Project one SQL-like value from a nullable scope as `Maybe a`. This is the

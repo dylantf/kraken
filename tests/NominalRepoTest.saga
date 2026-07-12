@@ -1,0 +1,114 @@
+module NominalRepoTest
+
+import Std.Test (Testing, describe, test, assert_true)
+import Kraken.Db
+import SagaPgo as Pgo
+
+neweffect TestRepo = Db.Repo
+neweffect DataRepo = Db.Repo
+
+fun test_transaction_body : Handler Db.Repo -> Handler TestRepo
+test_transaction_body backend = handler for TestRepo {
+  run query = resume (Db.Repo.run! query with backend)
+  all query = resume (Db.Repo.all! query with backend)
+  one query = resume (Db.Repo.one! query with backend)
+  exactly_one query = resume (Db.Repo.exactly_one! query with backend)
+  exec statement = resume (Db.Repo.exec! statement with backend)
+  transaction _body =
+    resume Err (Pgo.TransactionFailed Pgo.NestedTransaction)
+}
+
+fun test_repo : Handler Db.Repo -> Handler TestRepo
+test_repo backend = handler for TestRepo {
+  run query = resume (Db.Repo.run! query with backend)
+  all query = resume (Db.Repo.all! query with backend)
+  one query = resume (Db.Repo.one! query with backend)
+  exactly_one query = resume (Db.Repo.exactly_one! query with backend)
+  exec statement = resume (Db.Repo.exec! statement with backend)
+  transaction body = {
+    let body_repo = test_transaction_body backend
+    resume (Db.Repo.transaction! (fun () -> body () with body_repo) with backend)
+  }
+}
+
+fun data_transaction_body : Handler Db.Repo -> Handler DataRepo
+data_transaction_body backend = handler for DataRepo {
+  run query = resume (Db.Repo.run! query with backend)
+  all query = resume (Db.Repo.all! query with backend)
+  one query = resume (Db.Repo.one! query with backend)
+  exactly_one query = resume (Db.Repo.exactly_one! query with backend)
+  exec statement = resume (Db.Repo.exec! statement with backend)
+  transaction _body =
+    resume Err (Pgo.TransactionFailed Pgo.NestedTransaction)
+}
+
+fun data_repo : Handler Db.Repo -> Handler DataRepo
+data_repo backend = handler for DataRepo {
+  run query = resume (Db.Repo.run! query with backend)
+  all query = resume (Db.Repo.all! query with backend)
+  one query = resume (Db.Repo.one! query with backend)
+  exactly_one query = resume (Db.Repo.exactly_one! query with backend)
+  exec statement = resume (Db.Repo.exec! statement with backend)
+  transaction body = {
+    let body_repo = data_transaction_body backend
+    resume (Db.Repo.transaction! (fun () -> body () with body_repo) with backend)
+  }
+}
+
+fun numbered_repo : Int -> Handler Db.Repo
+numbered_repo count = handler for Db.Repo {
+  run _query = resume Ok (Pgo.Returned { count: 0, rows: [] })
+  all _query = resume Ok []
+  one _query = resume Ok Nothing
+  exactly_one _query = resume Err (Db.ExpectedOneRow 0)
+  exec _statement = resume Ok count
+  transaction _body = panic "numbered_repo transaction is not used"
+}
+
+fun is_empty : Result (List Int) Db.DbError -> Bool
+is_empty result = case result {
+  Ok [] -> True
+  _ -> False
+}
+
+fun is_seven : Result Int (Db.TransactionError String) -> Bool
+is_seven result = case result {
+  Ok 7 -> True
+  _ -> False
+}
+
+fun are_one_and_two : (Result Int Db.DbError, Result Int Db.DbError) -> Bool
+are_one_and_two results = case results {
+  (Ok 1, Ok 2) -> True
+  _ -> False
+}
+
+fun execute_both : Unit -> (Result Int Db.DbError, Result Int Db.DbError)
+  needs {TestRepo, DataRepo}
+execute_both () = (
+  TestRepo.exec! Db.noop_prepared,
+  DataRepo.exec! Db.noop_prepared,
+)
+
+pub fun tests : Unit -> Unit needs {Testing}
+tests () = {
+  describe "nominal repositories" (fun () -> {
+    test "delegate reads to an explicit base backend" (fun () -> {
+      let repo = test_repo Db.empty_repo
+      let prepared = Db.noop_prepared : Db.Prepared Int
+      assert_true (is_empty (TestRepo.all! prepared with repo))
+    })
+
+    test "rebind the nominal repository inside transactions" (fun () -> {
+      let repo = test_repo Db.empty_repo
+      let result = TestRepo.transaction! (fun () -> Ok 7) with repo
+      assert_true (is_seven result)
+    })
+
+    test "two nominal repositories keep their backends distinct" (fun () -> {
+      let first = test_repo (numbered_repo 1)
+      let second = data_repo (numbered_repo 2)
+      assert_true (are_one_and_two (execute_both () with {first, second}))
+    })
+  })
+}

@@ -35,8 +35,7 @@ import Kraken.Core (
   set_expr_column,
   set_expr_frag
 )
-import Kraken.Query (Prepared, DbError, QueryFailed, Repo, noop_prepared, number_parts)
-import SagaPgo (Connection)
+import Kraken.Query (Prepared, noop_prepared, number_parts)
 import SagaPgo.Types (Value)
 
 # A single `column = value` assignment in an UPDATE ... SET clause.
@@ -1037,13 +1036,3 @@ delete_returning table_value predicate project = {
   let cols = table_cols alias table_value
   finish_returning (delete_body table_value (predicate cols)) (project cols)
 }
-
-#@ Execute a non-returning DML statement and return the number of affected rows.
-#@ For statements with `RETURNING`, decode rows with `Db.all` / `Db.one`
-#@ instead.
-pub fun exec : Connection -> Prepared Unit -> Result Int DbError needs {Repo}
-exec conn prepared = if prepared.noop then Ok 0
-  else case execute! conn prepared {
-    Ok returned -> Ok returned.count
-    Err err -> Err (QueryFailed err)
-  }

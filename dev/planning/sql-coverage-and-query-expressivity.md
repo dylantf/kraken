@@ -1223,26 +1223,27 @@ Staging ladder (stop where cost/benefit feels right):
 
 ## Tier 8: Transactions
 
-**Done (2026-06-19; consolidated 2026-07-10).** `Query.transaction conn body`
+**Done (2026-06-19; connection-bound repositories 2026-07-11).**
+`Query.transaction body`
 runs a closure atomically, committing on `Ok` and rolling back on `Err`. Query
 execution and transaction control are both operations of Kraken's application-
 facing `Repo` effect. The production `postgres_repo` handler contains saga_pgo's
 query and transaction handlers and delegates the lifecycle to
-`SagaPgo.transaction`, which routes every operation on the same connection into
-the transaction via pgo's process dictionary.
+`SagaPgo.transaction`. The repository handler captures the connection and pgo
+routes every operation into the transaction via its process dictionary.
 
 Final shape:
 
 ```saga
-pub fun transaction : Connection
-  -> (Unit -> Result a e needs {Repo, Rollback e})
+pub fun transaction :
+  (Unit -> Result a e needs {Repo, Rollback e, ..r})
   -> Result a (TransactionError e)
-  needs {Repo}
+  needs {Repo, ..r}
 
-Query.transaction conn (fun () -> {
-  case Db.exec conn (Db.insert users new_row) {
+Query.transaction (fun () -> {
+  case Db.exec (Db.insert users new_row) {
     Err err -> Err err                       # rolls back
-    Ok _ -> Db.exec conn (bump_age_query ()) |> Result.map (fun _ -> ())
+    Ok _ -> Db.exec (bump_age_query ()) |> Result.map (fun _ -> ())
   }
   # commits on Ok, rolls back on Err
 })
@@ -1253,10 +1254,10 @@ Resolved design decisions:
 - **One application-facing effect.** `Repo` owns both execution and transaction
   operations. Its production `postgres_repo` handler installs saga_pgo's query
   and transaction handlers internally, so application functions mention only
-  `{Repo}` and the root installs only `with Db.postgres_repo`.
-- **Connections stay explicit.** The same handler can execute against multiple
-  pools; the `Connection` argument identifies primary, replica, analytics, or
-  another database at each call.
+  `{Repo}` and the root installs one `Db.postgres_repo connection` handler.
+- **Connections are captured by handlers.** Application functions no longer
+  thread a pool. Multiple databases use nominal copies such as `AuthRepo` and
+  `DataRepo`, each adapted from its own connection-bound backend.
 - **Transaction error shape.** saga_pgo returns `TransactionError e`:
   `TransactionFailed QueryError` for failures before the body starts, and
   `RolledBack e` for body errors or explicit `rollback! e`. Kraken can therefore

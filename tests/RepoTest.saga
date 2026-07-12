@@ -1,0 +1,121 @@
+module RepoTest
+
+import Std.Test (
+  Testing,
+  describe,
+  test,
+  assert_true,
+  assert_panics,
+)
+import Kraken.Db
+import SagaPgo (
+  Returned,
+  QueryError,
+  RolledBack,
+  TransactionFailed,
+  NestedTransaction,
+  Rollback,
+)
+import Std.Dynamic (Dynamic)
+
+fun is_empty_raw : Result (Returned Dynamic) QueryError -> Bool
+is_empty_raw result = case result {
+  Ok returned -> returned.count == 0 && List.length returned.rows == 0
+  _ -> False
+}
+
+fun is_expected_zero : Result Int Db.DbError -> Bool
+is_expected_zero result = case result {
+  Err (Db.ExpectedOneRow 0) -> True
+  _ -> False
+}
+
+fun is_empty_rows : Result (List Int) Db.DbError -> Bool
+is_empty_rows result = case result {
+  Ok [] -> True
+  _ -> False
+}
+
+fun is_no_row : Result (Maybe Int) Db.DbError -> Bool
+is_no_row result = case result {
+  Ok Nothing -> True
+  _ -> False
+}
+
+fun is_zero : Result Int Db.DbError -> Bool
+is_zero result = case result {
+  Ok 0 -> True
+  _ -> False
+}
+
+fun is_transaction_value : Int -> Result Int (Db.TransactionError String) -> Bool
+is_transaction_value expected result = case result {
+  Ok value -> value == expected
+  _ -> False
+}
+
+fun nested_was_rejected : Result Int (Db.TransactionError String) -> Bool
+nested_was_rejected result = case result {
+  Err (TransactionFailed NestedTransaction) -> True
+  _ -> False
+}
+
+fun is_rolled_back : Result Int (Db.TransactionError String) -> Bool
+is_rolled_back result = case result {
+  Err (RolledBack "stop") -> True
+  _ -> False
+}
+
+pub fun tests : Unit -> Unit needs {Testing}
+tests () = {
+  describe "Repo" (fun () -> {
+    test "empty_repo returns deterministic empty results" (fun () -> {
+      let prepared = Db.noop_prepared : Db.Prepared Int
+      assert_true (is_empty_raw (Db.run prepared with Db.empty_repo))
+      assert_true (is_empty_rows (Db.all prepared with Db.empty_repo))
+      assert_true (is_no_row (Db.one prepared with Db.empty_repo))
+      assert_true (is_expected_zero (Db.exactly_one prepared with Db.empty_repo))
+      assert_true (is_zero (Db.exec Db.noop_prepared with Db.empty_repo))
+    })
+
+    test "empty_repo commits a successful logical transaction" (fun () -> {
+      let result = Db.transaction (fun () -> Ok 42) with Db.empty_repo
+      assert_true (is_transaction_value 42 result)
+    })
+
+    test "empty_repo wraps a returned error as RolledBack" (fun () -> {
+      let result = Db.transaction (fun () -> Err "stop") with Db.empty_repo
+      assert_true (is_rolled_back result)
+    })
+
+    test "rollback aborts the remainder of an empty transaction" (fun () -> {
+      let result = Db.transaction (fun () -> {
+        let _ = rollback! "stop"
+        panic "continued after rollback"
+      }) with Db.empty_repo
+      assert_true (is_rolled_back result)
+    })
+
+    test "a nested transaction is rejected and the outer remains usable" (fun () -> {
+      let result = Db.transaction (fun () -> {
+        let nested : Result Int (Db.TransactionError String) =
+          Db.transaction (fun () -> Ok 1)
+        if nested_was_rejected nested then Ok 8
+        else Err "nested transaction was not rejected"
+      }) with Db.empty_repo
+      assert_true (is_transaction_value 8 result)
+    })
+
+    test "rejecting_repo permits database-free transactions" (fun () -> {
+      let repo = Db.rejecting_repo "database operation reached"
+      let result = Db.transaction (fun () -> Ok 7) with repo
+      assert_true (is_transaction_value 7 result)
+    })
+
+    test "rejecting_repo fails on the first database operation" (fun () -> {
+      let repo = Db.rejecting_repo "database operation reached"
+      let prepared = Db.noop_prepared : Db.Prepared Int
+      assert_panics (fun () -> Db.all prepared with repo)
+    })
+  })
+}

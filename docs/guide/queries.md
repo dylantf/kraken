@@ -272,17 +272,18 @@ select ({
 `Db.query` returns `Db.Prepared a`. Run it with:
 
 ```saga
-Db.all conn prepared         # Result (List a) DbError
-Db.one conn prepared         # Result (Maybe a) DbError
-Db.exactly_one conn prepared # Result a DbError
+Db.all prepared         # Result (List a) DbError
+Db.one prepared         # Result (Maybe a) DbError
+Db.exactly_one prepared # Result a DbError
 ```
 
-Provide the PostgreSQL handler once at the application boundary:
+Build and provide the connection-bound PostgreSQL handler at the application
+boundary:
 
 ```saga
-Db.all conn (users_query ()) with Db.postgres_repo
+let repo = Db.postgres_repo connection
+Db.all (users_query ()) with repo
 ```
 
-Application query functions require only `{Repo}`. The explicit `Connection`
-chooses the database, so one handler can serve primary, replica, and analytics
-pools.
+Application query functions require only `{Repo}`. For multiple databases, use
+nominal repository effects as described in [Getting started](getting-started.md).

@@ -27,7 +27,6 @@ import Kraken.Core as Core
 import SagaPgo (
   Connection,
   Postgres,
-  Transaction,
   Rollback,
   TransactionError,
   TransactionFailed,
@@ -163,39 +162,125 @@ pub type DbError =
   | ExpectedOneRow Int
   deriving (Debug)
 
-#@ The capability to execute prepared queries and transactions against explicit
-#@ connections. Provide `postgres_repo` at the application boundary; tests can
-#@ supply their own handler. Keeping the connection explicit lets one handler
-#@ serve any number of pools.
+#@ A complete database repository. Production handlers capture their connection,
+#@ so application code performs queries and transactions through this one
+#@ connectionless capability. Applications with multiple databases can copy the
+#@ interface into distinct nominal effects with `neweffect`.
 pub effect Repo {
-  fun execute : Connection -> Prepared a -> Result (Returned Dynamic) QueryError
-  fun transaction : Connection
-    -> (Unit -> Result a e needs {Repo, Rollback e})
+  fun run : Prepared a -> Result (Returned Dynamic) QueryError
+  fun all : Prepared a -> Result (List a) DbError
+  fun one : Prepared a -> Result (Maybe a) DbError
+  fun exactly_one : Prepared a -> Result a DbError
+  fun exec : Prepared Unit -> Result Int DbError
+  fun transaction :
+    (Unit -> Result a e needs {Rollback e, ..r})
     -> Result a (TransactionError e)
+    needs {..r}
 }
 
-# The handler installed around a transaction body. Query execution still delegates
-# to Postgres, while another transaction request is rejected before it can disturb
-# the active saga_pgo transaction connection.
-handler postgres_transaction_body for Repo needs {Postgres} {
-  execute conn prepared = {
-    let result = execute_postgres conn prepared
-    resume result
-  }
-  transaction _conn _body = resume Err (TransactionFailed NestedTransaction)
+# The repository installed around a production transaction body. Every operation
+# uses the captured pool; saga_pgo routes it to the checked-out transaction
+# connection. A nested transaction is rejected without touching the outer one.
+fun postgres_transaction_body : Connection -> Handler Repo
+postgres_transaction_body conn = handler for Repo {
+  run prepared = resume (run_postgres conn prepared with pg)
+  all prepared = resume (all_postgres conn prepared with pg)
+  one prepared = resume (one_postgres conn prepared with pg)
+  exactly_one prepared = resume (exactly_one_postgres conn prepared with pg)
+  exec prepared = resume (exec_postgres conn prepared with pg)
+  transaction _body = resume Err (TransactionFailed NestedTransaction)
 }
 
-#@ The production `Repo` handler. It contains saga_pgo's handlers internally, so
-#@ applications install this one Kraken-shaped handler for both query execution
-#@ and transactions.
-pub handler postgres_repo for Repo {
-  execute conn prepared = {
-    let result = execute_postgres conn prepared with pg
+#@ Build a production repository backed by `conn`. The returned handler contains
+#@ saga_pgo's query and transaction handlers; application code installs only this
+#@ one connection-bound Kraken handler.
+pub fun postgres_repo : Connection -> Handler Repo
+postgres_repo conn = handler for Repo {
+  run prepared = resume (run_postgres conn prepared with pg)
+  all prepared = resume (all_postgres conn prepared with pg)
+  one prepared = resume (one_postgres conn prepared with pg)
+  exactly_one prepared = resume (exactly_one_postgres conn prepared with pg)
+  exec prepared = resume (exec_postgres conn prepared with pg)
+  transaction body = {
+    let body_repo = postgres_transaction_body conn
+    let result = Pgo.transaction conn (fun () -> body () with body_repo) with {pg_transaction, pg}
     resume result
   }
-  transaction conn body = {
-    let result = Pgo.transaction conn (fun () -> body () with postgres_transaction_body) with {pg_transaction, pg}
-    resume result
+}
+
+# A logical transaction outcome used by repositories that do not own a real
+# database transaction. It mirrors saga_pgo's commit / returned-error / explicit
+# rollback distinction without exposing another public type.
+type LogicalTransaction a e =
+  | LogicalOk a
+  | LogicalErr e
+  | LogicalRollback e
+
+fun run_logical_transaction : Handler Repo
+  -> (Unit -> Result a e needs {Repo, Rollback e, ..r})
+  -> Result a (TransactionError e)
+  needs {..r}
+run_logical_transaction body_repo body = {
+  let run_body = fun () -> body () with body_repo
+  let outcome = (fun () -> case run_body () {
+    Ok value -> LogicalOk value
+    Err err -> LogicalErr err
+  }) () with {
+    rollback err = LogicalRollback err
+  }
+  case outcome {
+    LogicalOk value -> Ok value
+    LogicalErr err -> Err (Pgo.RolledBack err)
+    LogicalRollback err -> Err (Pgo.RolledBack err)
+  }
+}
+
+# The body repository used by `empty_repo`; nested transactions are rejected just
+# as they are by the production repository.
+handler empty_transaction_body for Repo {
+  run _prepared = resume Ok (Returned { count: 0, rows: [] })
+  all _prepared = resume Ok []
+  one _prepared = resume Ok Nothing
+  exactly_one _prepared = resume Err (ExpectedOneRow 0)
+  exec _prepared = resume Ok 0
+  transaction _body = resume Err (TransactionFailed NestedTransaction)
+}
+
+#@ A deterministic repository for unit tests. It never opens a connection or
+#@ interprets SQL: reads are empty, writes affect zero rows, and transaction bodies
+#@ execute with ordinary rollback semantics.
+pub handler empty_repo for Repo {
+  run _prepared = resume Ok (Returned { count: 0, rows: [] })
+  all _prepared = resume Ok []
+  one _prepared = resume Ok Nothing
+  exactly_one _prepared = resume Err (ExpectedOneRow 0)
+  exec _prepared = resume Ok 0
+  transaction body = resume (run_logical_transaction empty_transaction_body body)
+}
+
+fun rejecting_transaction_body : String -> Handler Repo
+rejecting_transaction_body message = handler for Repo {
+  run _prepared = panic message
+  all _prepared = panic message
+  one _prepared = panic message
+  exactly_one _prepared = panic message
+  exec _prepared = panic message
+  transaction _body = resume Err (TransactionFailed NestedTransaction)
+}
+
+#@ Build a test repository that panics as soon as any database operation is
+#@ attempted. Transaction callbacks still run, making this useful for asserting
+#@ that validation or authorization exits before touching the database.
+pub fun rejecting_repo : String -> Handler Repo
+rejecting_repo message = handler for Repo {
+  run _prepared = panic message
+  all _prepared = panic message
+  one _prepared = panic message
+  exactly_one _prepared = panic message
+  exec _prepared = panic message
+  transaction body = {
+    let body_repo = rejecting_transaction_body message
+    resume (run_logical_transaction body_repo body)
   }
 }
 
@@ -208,7 +293,7 @@ pub handler postgres_repo for Repo {
 # `Repo` because its `load` field's type mentions that effect.
 record RelSpec {
   index: Int,
-  load: Connection -> List Dynamic -> Int -> Result Dynamic DbError needs {Repo},
+  load: Connection -> List Dynamic -> Int -> Result Dynamic DbError needs {Postgres},
 }
 
 #@ The query-building DSL. Its operations are performed with `!` inside the
@@ -1026,11 +1111,9 @@ execute_postgres conn prepared =
   |> Pgo.bind_values prepared.params
   |> Pgo.execute conn
 
-#@ Execute a prepared query and return the raw, undecoded rows through `Repo`.
-#@ Low-level: most callers want `all` or `one`, which also decode the rows.
-pub fun run : Connection -> Prepared a -> Result (Returned Dynamic) QueryError
-  needs {Repo}
-run conn prepared = execute! conn prepared
+fun run_postgres : Connection -> Prepared a -> Result (Returned Dynamic) QueryError
+  needs {Postgres}
+run_postgres conn prepared = execute_postgres conn prepared
 
 #@ Execute a prepared query and decode every row into an `a`. Returns `DbError` if
 #@ the query fails or any row fails to decode.
@@ -1040,10 +1123,10 @@ run conn prepared = execute! conn prepared
 #@ children are batch-loaded (one extra query per relation) and grouped, and the
 #@ second pass resolves each relation slot to its matching children. This is the
 #@ classic preload — one query per relation level, never N+1.
-pub fun all : Connection -> Prepared a -> Result (List a) DbError needs {Repo}
-all conn prepared =
+fun all_postgres : Connection -> Prepared a -> Result (List a) DbError needs {Postgres}
+all_postgres conn prepared =
   if prepared.noop then Ok []
-  else case execute! conn prepared {
+  else case execute_postgres conn prepared {
     Err err -> Err (QueryFailed err)
     Ok returned -> decode_returned conn prepared returned.rows
   }
@@ -1056,7 +1139,7 @@ fun decode_returned : Connection
   -> Prepared a
   -> List Dynamic
   -> Result (List a) DbError
-  needs {Repo}
+  needs {Postgres}
 decode_returned conn prepared rows = case prepared.relations {
   [] -> decode_rows prepared.decode Core.empty_rel_data rows
   _ -> case rows {
@@ -1080,10 +1163,10 @@ decode_returned conn prepared rows = case prepared.relations {
 #@ loaded only for the returned row, not for every row the query matched. (The query
 #@ itself still runs unbounded — add `limit! 1` if you want the database to stop at
 #@ one row too.)
-pub fun one : Connection -> Prepared a -> Result (Maybe a) DbError needs {Repo}
-one conn prepared =
+fun one_postgres : Connection -> Prepared a -> Result (Maybe a) DbError needs {Postgres}
+one_postgres conn prepared =
   if prepared.noop then Ok Nothing
-  else case execute! conn prepared {
+  else case execute_postgres conn prepared {
     Err err -> Err (QueryFailed err)
     Ok returned -> case returned.rows {
       [] -> Ok Nothing
@@ -1100,10 +1183,10 @@ one conn prepared =
 #@ more than one row — for queries where any other count is a real error (a lookup
 #@ by primary key, an aggregate, a `RETURNING` from a single-row write). The row count
 #@ is checked before decoding, so a wrong count never loads relations or decodes rows.
-pub fun exactly_one : Connection -> Prepared a -> Result a DbError needs {Repo}
-exactly_one conn prepared =
+fun exactly_one_postgres : Connection -> Prepared a -> Result a DbError needs {Postgres}
+exactly_one_postgres conn prepared =
   if prepared.noop then Err (ExpectedOneRow 0)
-  else case execute! conn prepared {
+  else case execute_postgres conn prepared {
     Err err -> Err (QueryFailed err)
     Ok returned -> case returned.rows {
       [row] -> case decode_returned conn prepared [row] {
@@ -1114,6 +1197,42 @@ exactly_one conn prepared =
       other -> Err (ExpectedOneRow (List.length other))
     }
   }
+
+# Execute a non-returning statement against PostgreSQL and return its affected-row
+# count. This lives beside the other private executors so `Kraken.Write` remains a
+# query-construction module and does not need to implement a `Repo` operation.
+fun exec_postgres : Connection -> Prepared Unit -> Result Int DbError needs {Postgres}
+exec_postgres conn prepared = if prepared.noop then Ok 0
+  else case execute_postgres conn prepared {
+    Ok returned -> Ok returned.count
+    Err err -> Err (QueryFailed err)
+  }
+
+#@ Execute a prepared query and return its raw, undecoded rows through `Repo`.
+#@ Low-level: most callers want `all` or `one`, which also decode rows.
+pub fun run : Prepared a -> Result (Returned Dynamic) QueryError needs {Repo}
+run prepared = run! prepared
+
+#@ Execute a prepared query and decode every returned row. When the query contains
+#@ preloaded relations, `all` runs one batched child query per relation level and
+#@ stitches the children into their parent rows without an N+1 query pattern.
+pub fun all : Prepared a -> Result (List a) DbError needs {Repo}
+all prepared = all! prepared
+
+#@ Execute a prepared query and decode the first row, if one exists. For a query
+#@ with preloaded relations, children are loaded only for the retained row.
+pub fun one : Prepared a -> Result (Maybe a) DbError needs {Repo}
+one prepared = one! prepared
+
+#@ Execute a prepared query expecting exactly one row. Returns `ExpectedOneRow n`
+#@ before decoding or loading relations when the result count is not one.
+pub fun exactly_one : Prepared a -> Result a DbError needs {Repo}
+exactly_one prepared = exactly_one! prepared
+
+#@ Execute a non-returning statement and return its affected-row count. Statements
+#@ with `RETURNING` should instead be decoded with `all`, `one`, or `exactly_one`.
+pub fun exec : Prepared Unit -> Result Int DbError needs {Repo}
+exec prepared = exec! prepared
 
 # --- Relation loading (declared in the query, loaded as a separate query each) ---
 
@@ -1147,7 +1266,7 @@ record RelationDef pcols ccols child k {
   # Run the batched child query for these parent keys and group the rows by their
   # foreign key into `Dict parent_key (List child)`. The `Maybe (ccols -> Expr)` is an
   # optional predicate `AND`-ed into the child `WHERE` to scope which children load.
-  load_children: Connection -> List k -> Maybe (ccols -> Expr) -> Result (Dict k (List child)) DbError needs {Repo},
+  load_children: Connection -> List k -> Maybe (ccols -> Expr) -> Result (Dict k (List child)) DbError needs {Postgres},
 }
 
 # Group `(fk, child)` pairs by FK, preserving each child's order within its group
@@ -1196,7 +1315,7 @@ relation_def child_table child_projection parent_key child_key = RelationDef {
       let (cols, state) = run empty_state
       let pair_projection =
         Core.project_pair (Core.col_projection (Core.as_sql (child_key cols))) (child_projection cols)
-      case all conn (prepare pair_projection state) {
+      case all_postgres conn (prepare pair_projection state) {
         Err err -> Err err
         Ok pairs -> Ok (group_pairs pairs)
       }
@@ -1249,7 +1368,7 @@ relation_through_def join_table child_table child_projection parent_key join_par
       let ((join_cols, child_cols), state) = run empty_state
       let pair_projection =
         Core.project_pair (Core.col_projection (Core.as_sql (join_parent_fk join_cols))) (child_projection child_cols)
-      case all conn (prepare pair_projection state) {
+      case all_postgres conn (prepare pair_projection state) {
         Err err -> Err err
         Ok pairs -> Ok (group_pairs pairs)
       }
@@ -1479,7 +1598,7 @@ fun load_rel_entries : Connection
   -> List Dynamic
   -> List RelSlot
   -> Result (List (Int, Dynamic)) DbError
-  needs {Repo}
+  needs {Postgres}
 load_rel_entries conn specs rows slots = case specs {
   [] -> Ok []
   spec :: rest -> case offset_for spec.index slots {
@@ -1495,17 +1614,17 @@ load_rel_entries conn specs rows slots = case specs {
 }
 
 #@ Run `body` inside a database transaction. Every Kraken operation the body
-#@ performs against `conn` automatically joins the transaction. The transaction
+#@ performs automatically joins the repository's transaction. The transaction
 #@ commits if `body` returns `Ok` and rolls back if it returns `Err`.
 #@
 #@ Body errors are returned as `RolledBack e`; failures before the body starts
 #@ are returned as `TransactionFailed QueryError`. `rollback! e` is available
 #@ inside the body for an early non-resuming rollback.
-pub fun transaction : Connection
-  -> (Unit -> Result a e needs {Repo, Rollback e})
+pub fun transaction :
+  (Unit -> Result a e needs {Repo, Rollback e, ..r})
   -> Result a (TransactionError e)
-  needs {Repo}
-transaction conn body = transaction! conn body
+  needs {Repo, ..r}
+transaction body = transaction! body
 
 # Decode every row with the given relation data (the second pass when relations are
 # present, or the only pass with `empty_rel_data` when there are none). The relation

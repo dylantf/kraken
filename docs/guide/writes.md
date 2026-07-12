@@ -35,7 +35,8 @@ record.
 Run a non-returning insert with `Db.exec`:
 
 ```saga
-Db.exec conn (insert_user_query ()) with Db.postgres_repo
+let repo = Db.postgres_repo connection
+Db.exec (insert_user_query ()) with repo
 ```
 
 ## Insert returning
@@ -66,7 +67,7 @@ insert_user_returning_id () = {
 Run it with a query executor:
 
 ```saga
-Db.one conn (insert_user_returning ())
+Db.one (insert_user_returning ())
 ```
 
 ## Bulk insert
@@ -234,12 +235,12 @@ Use a named constraint:
 Wrap several operations in `Db.transaction`:
 
 ```saga
-pub fun atomic_writes : Connection -> Result Int (Db.TransactionError Db.DbError) needs {Repo}
-atomic_writes conn = Db.transaction conn (fun () -> {
+pub fun atomic_writes : Unit -> Result Int (Db.TransactionError Db.DbError) needs {Repo}
+atomic_writes () = Db.transaction (fun () -> {
   let new_row = user_insert "Dave" 40
-  case Db.exec conn (Db.insert users new_row) {
+  case Db.exec (Db.insert users new_row) {
     Err err -> Err err
-    Ok inserted -> case Db.exec conn (bump_age_query ()) {
+    Ok inserted -> case Db.exec (bump_age_query ()) {
       Err err -> Err err
       Ok bumped -> Ok (inserted + bumped)
     }
@@ -258,7 +259,7 @@ an early non-resuming rollback:
 ```saga
 import Kraken.Db (Repo, Rollback)
 
-Db.transaction conn (fun () -> {
+Db.transaction (fun () -> {
   if invalid then rollback! (Validation "bad data")
   else Ok ()
 })
@@ -267,7 +268,8 @@ Db.transaction conn (fun () -> {
 At the application boundary, install the same handler used for ordinary queries:
 
 ```saga
-atomic_writes conn with Db.postgres_repo
+let repo = Db.postgres_repo connection
+atomic_writes () with repo
 ```
 
 `Db.transaction` called inside another `Db.transaction` fails with

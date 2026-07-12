@@ -9,7 +9,6 @@ import SagaJson as Json
 import SagaJson.Decode as JsonDecode
 import SagaJson.Decode (FromJson)
 import SagaJson.Encode as JsonEncode (ToJson)
-import SagaPgo (Connection)
 
 # Domain types
 
@@ -532,10 +531,10 @@ users_with_posts_query () = Db.query (fun () -> {
   select build Selection { user: users_row u, posts: Db.read_preloaded posts }
 })
 
-pub fun load_users_with_posts : Connection
+pub fun load_users_with_posts : Unit
   -> Result (List { user: User, posts: List Post }) Db.DbError
   needs {Repo}
-load_users_with_posts conn = Db.all conn (users_with_posts_query ())
+load_users_with_posts () = Db.all (users_with_posts_query ())
 
 # A belongs-to relation: a post points at its author via `posts.author_id` -> `users.id`.
 # Consumed with `preload`, it yields `Maybe User` (the author, if present).
@@ -554,10 +553,10 @@ posts_with_author_query () = Db.query (fun () -> {
   select build Selection { post: posts_row p, author: Db.read_preloaded author }
 })
 
-pub fun load_posts_with_author : Connection
+pub fun load_posts_with_author : Unit
   -> Result (List { post: Post, author: Maybe User }) Db.DbError
   needs {Repo}
-load_posts_with_author conn = Db.all conn (posts_with_author_query ())
+load_posts_with_author () = Db.all (posts_with_author_query ())
 
 # Filterable preload: each user with only their *published* posts. The predicate is a
 # `(Posts -> Expr)` `AND`-ed into the generated child query's `WHERE`.
@@ -571,11 +570,11 @@ users_with_published_posts_only_query () = Db.query (fun () -> {
   select build Selection { user: users_row u, posts: Db.read_preloaded posts }
 })
 
-pub fun load_users_with_published_posts : Connection
+pub fun load_users_with_published_posts : Unit
   -> Result (List { user: User, posts: List Post }) Db.DbError
   needs {Repo}
-load_users_with_published_posts conn =
-  Db.all conn (users_with_published_posts_only_query ())
+load_users_with_published_posts () =
+  Db.all (users_with_published_posts_only_query ())
 
 # FULL JOIN via the dedicated full-join constructor: both tables are bound nullable,
 # so the row is all-Maybe (user-only rows, post-only rows, and matched rows all
@@ -607,35 +606,35 @@ ranked_users_query () = Db.query (fun () -> {
   }
 })
 
-pub fun load_ranked_users : Connection
+pub fun load_ranked_users : Unit
   -> Result (List { id: Int, age: Int, age_rank: Int, peers: Int }) Db.DbError
   needs {Repo}
-load_ranked_users conn = Db.all conn (ranked_users_query ())
+load_ranked_users () = Db.all (ranked_users_query ())
 
-pub fun load_full_join : Connection
+pub fun load_full_join : Unit
   -> Result (List { user: Maybe User, post: Maybe Post }) Db.DbError
   needs {Repo}
-load_full_join conn = Db.all conn (users_full_join_posts_query ())
+load_full_join () = Db.all (users_full_join_posts_query ())
 
 # Loaders
 
-pub fun load_users : Connection -> Result (List User) Db.DbError needs {Repo}
-load_users conn = Db.all conn (users_query ())
+pub fun load_users : Unit -> Result (List User) Db.DbError needs {Repo}
+load_users () = Db.all (users_query ())
 
-pub fun load_optional_posts : Connection
+pub fun load_optional_posts : Unit
   -> Result (List { user: User, post: Maybe Post }) Db.DbError
   needs {Repo}
-load_optional_posts conn = Db.all conn (users_with_optional_posts_query ())
+load_optional_posts () = Db.all (users_with_optional_posts_query ())
 
-pub fun load_unmatched_posts : Connection
+pub fun load_unmatched_posts : Unit
   -> Result (List { user: User, post: Maybe Post }) Db.DbError
   needs {Repo}
-load_unmatched_posts conn = Db.all conn (unmatched_posts_query ())
+load_unmatched_posts () = Db.all (unmatched_posts_query ())
 
-pub fun load_users_without_posts : Connection
+pub fun load_users_without_posts : Unit
   -> Result (List { id: Int, name: String }) Db.DbError
   needs {Repo}
-load_users_without_posts conn = Db.all conn (users_without_posts_query ())
+load_users_without_posts () = Db.all (users_without_posts_query ())
 
 pub fun print_users_without_posts : Result (List {
   id: Int,
@@ -686,32 +685,32 @@ print_rows result fmt = case result {
   Err err -> println ("query failed: " <> debug err)
 }
 
-pub fun load_user_report : Connection
+pub fun load_user_report : Unit
   -> Result (List { id: Int, upper_name: String, age_next: Int }) Db.DbError
   needs {Repo}
-load_user_report conn = Db.all conn (user_report_query ())
+load_user_report () = Db.all (user_report_query ())
 
-pub fun load_user_tiers : Connection
+pub fun load_user_tiers : Unit
   -> Result (List { id: Int, label: String, tier: String }) Db.DbError
   needs {Repo}
-load_user_tiers conn = Db.all conn (user_tier_query ())
+load_user_tiers () = Db.all (user_tier_query ())
 
-pub fun load_user_post_titles : Connection
+pub fun load_user_post_titles : Unit
   -> Result (List { id: Int, title: Maybe String }) Db.DbError
   needs {Repo}
-load_user_post_titles conn = Db.all conn (user_post_title_query ())
+load_user_post_titles () = Db.all (user_post_title_query ())
 
-pub fun load_prolific_authors_cte : Connection
+pub fun load_prolific_authors_cte : Unit
   -> Result (List { author_id: Int, posts: Int }) Db.DbError
   needs {Repo}
-load_prolific_authors_cte conn = Db.all conn (prolific_authors_cte_query ())
+load_prolific_authors_cte () = Db.all (prolific_authors_cte_query ())
 
-pub fun load_users_with_total_posts : Connection
+pub fun load_users_with_total_posts : Unit
   -> Result (List { id: Int, total_posts: Int }) Db.DbError
   needs {Repo}
-load_users_with_total_posts conn = Db.all conn (users_with_total_posts_query ())
+load_users_with_total_posts () = Db.all (users_with_total_posts_query ())
 
-pub fun load_users_over_post_count : Connection
+pub fun load_users_over_post_count : Unit
   -> Result (List { id: Int, name: String }) Db.DbError
   needs {Repo}
-load_users_over_post_count conn = Db.all conn (users_over_post_count_query ())
+load_users_over_post_count () = Db.all (users_over_post_count_query ())
