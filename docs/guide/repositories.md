@@ -21,6 +21,42 @@ Keep this installation outside leaf query and service functions. That keeps the
 repository replaceable in tests and makes each function's database dependency
 visible in its effect row.
 
+## Query logging
+
+Use the repository builder when the application wants structured PostgreSQL
+execution events:
+
+```saga
+fun make_repo : SagaPgo.Connection -> Handler Db.Repo needs {AppLog}
+make_repo connection =
+  Db.repo_config connection
+  |> Db.log_queries Db.Queries (fun event -> debug! (show event))
+  |> Db.build_repo
+```
+
+The sink is effect-transparent: `AppLog` above belongs to the application, not
+Kraken. It can instead write JSON, emit an OpenTelemetry span, append to a test
+collector, or be a pure callback. Install the resulting repository exactly like
+`Db.postgres_repo`.
+
+`Db.Queries` emits one `QueryLog` per physical SQL statement. Relation preloads
+therefore produce their own `Preload` events rather than being hidden inside the
+parent `all` or `one` call. `Db.Errors` emits only statements rejected by
+PostgreSQL.
+
+Each event contains:
+
+- `kind`: the originating repository operation, or `Preload`
+- `sql`: SQL with PostgreSQL placeholders
+- `param_count`: the number of bound parameters
+- `duration_us`: elapsed execution time
+- `result`: `Ok count` or the original `QueryError`
+
+Bound parameter values are deliberately not logged: web application parameters
+frequently contain credentials, tokens, and personal data. `show event` provides
+a useful single-line default, while structured sinks can consume the fields
+directly.
+
 ## Multiple databases
 
 For one database, use `Db.Repo` directly. For two or more semantic repositories,

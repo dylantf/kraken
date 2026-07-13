@@ -15,7 +15,7 @@
     {
       "slug": "repositories",
       "title": "Repositories",
-      "description": "Connection-bound handlers, nominal multi-database effects, transactions, and test backends.",
+      "description": "Connection-bound handlers, structured query logging, nominal multi-database effects, transactions, and test backends.",
       "group": "guide"
     },
     {

@@ -52,6 +52,9 @@ fun erase : a -> Dynamic
 @external("erlang", "kraken_unsafe", "from_dynamic")
 fun unerase : Dynamic -> a
 
+@external("erlang", "kraken_unsafe", "monotonic_us")
+fun monotonic_us : Unit -> Int
+
 # A FROM / JOIN source: either a named table or a derived table (a subquery
 # fragment), each bound to an alias.
 type SourceRef =
@@ -141,6 +144,68 @@ pub record Prepared a {
   noop: Bool,
 }
 
+#@ How much PostgreSQL execution logging a configured repository emits.
+#@ `Errors` emits only rejected statements; `Queries` emits every statement.
+#@ Parameter values are never included because they commonly contain secrets or
+#@ personally identifiable data.
+pub type QueryLogMode = Errors | Queries deriving (Eq, Debug)
+
+#@ The repository operation responsible for executing a physical SQL statement.
+#@ Relation preloads are identified separately because one `all`/`one` call can
+#@ execute a parent statement followed by one or more preload statements.
+pub type QueryKind =
+  | Run
+  | All
+  | One
+  | ExactlyOne
+  | Exec
+  | Preload
+  deriving (Eq, Show, Debug)
+
+#@ A completed physical PostgreSQL statement. On success `result` contains the
+#@ row/affected count reported by PostgreSQL; on failure it contains the original
+#@ `QueryError`. SQL parameters remain redacted, but their count is available.
+pub record QueryLog {
+  kind: QueryKind,
+  sql: String,
+  param_count: Int,
+  duration_us: Int,
+  result: Result Int QueryError,
+}
+
+impl Show for QueryLog {
+  show event = {
+    let (status, rows) = case event.result {
+      Ok count -> ("ok", $" {count} rows")
+      Err _ -> ("ERR", "")
+    }
+    let ms = Int.to_float event.duration_us / 1000.0
+    $"[db] {show event.kind} {status}{rows} {show ms}ms  {event.sql}"
+  }
+}
+
+type QueryLogger e = QueryLogger (QueryLog -> Unit needs {..e})
+type QueryLogging e = QueryLogging QueryLogMode (QueryLogger e)
+
+#@ Configuration for a production repository. Start with `repo_config`, optionally
+#@ add a structured query sink with `log_queries`, then call `build_repo`.
+opaque type RepoConfig e = RepoConfig Connection (Maybe (QueryLogging e))
+
+#@ Begin configuring a production repository for `conn`. Logging is disabled until
+#@ `log_queries` is applied.
+pub fun repo_config : Connection -> RepoConfig e
+repo_config conn = RepoConfig conn Nothing
+
+#@ Enable structured query logging. The sink may raise application-owned effects;
+#@ Kraken does not define or require an application logging effect.
+pub fun log_queries : QueryLogMode
+  -> (QueryLog -> Unit needs {..e})
+  -> RepoConfig r
+  -> RepoConfig e
+  needs {..e}
+log_queries mode sink (RepoConfig conn _) =
+  RepoConfig conn (Just (QueryLogging mode (QueryLogger sink)))
+
 #@ A no-op prepared statement: executing it touches no rows and returns none,
 #@ without hitting the database. Polymorphic in the row type, so it serves both
 #@ `Prepared Unit` (non-returning) and `Prepared row` (returning) empty batches.
@@ -178,35 +243,76 @@ pub effect Repo {
     needs {..r}
 }
 
+# Private instrumentation between Kraken's typed executors and the production
+# repository. Keeping it below `Repo` means relation preloads emit their own event.
+effect QueryTrace {
+  fun query_finished : QueryLog -> Unit
+}
+
+handler ignore_query_trace for QueryTrace {
+  query_finished _event = resume ()
+}
+
+fun should_log_query : QueryLogMode -> Result Int QueryError -> Bool
+should_log_query mode result = case mode {
+  Queries -> True
+  Errors -> case result {
+    Err _ -> True
+    Ok _ -> False
+  }
+}
+
+fun query_trace : QueryLogging e -> Handler QueryTrace needs {..e}
+query_trace (QueryLogging mode (QueryLogger sink)) = handler for QueryTrace {
+  query_finished event = {
+    if should_log_query mode event.result then sink event else ()
+    resume ()
+  }
+}
+
+fun configured_trace : Maybe (QueryLogging e) -> Handler QueryTrace needs {..e}
+configured_trace logging = case logging {
+  Nothing -> ignore_query_trace
+  Just config -> query_trace config
+}
+
 # The repository installed around a production transaction body. Every operation
 # uses the captured pool; saga_pgo routes it to the checked-out transaction
 # connection. A nested transaction is rejected without touching the outer one.
-fun postgres_transaction_body : Connection -> Handler Repo
-postgres_transaction_body conn = handler for Repo {
-  run prepared = resume (run_postgres conn prepared with pg)
-  all prepared = resume (all_postgres conn prepared with pg)
-  one prepared = resume (one_postgres conn prepared with pg)
-  exactly_one prepared = resume (exactly_one_postgres conn prepared with pg)
-  exec prepared = resume (exec_postgres conn prepared with pg)
+fun postgres_transaction_body : Connection -> Handler QueryTrace -> Handler Repo
+postgres_transaction_body conn trace = handler for Repo {
+  run prepared = resume (run_postgres conn prepared with {trace, pg})
+  all prepared = resume (all_postgres All conn prepared with {trace, pg})
+  one prepared = resume (one_postgres conn prepared with {trace, pg})
+  exactly_one prepared = resume (exactly_one_postgres conn prepared with {trace, pg})
+  exec prepared = resume (exec_postgres conn prepared with {trace, pg})
   transaction _body = resume Err (TransactionFailed NestedTransaction)
 }
 
-#@ Build a production repository backed by `conn`. The returned handler contains
-#@ saga_pgo's query and transaction handlers; application code installs only this
-#@ one connection-bound Kraken handler.
-pub fun postgres_repo : Connection -> Handler Repo
-postgres_repo conn = handler for Repo {
-  run prepared = resume (run_postgres conn prepared with pg)
-  all prepared = resume (all_postgres conn prepared with pg)
-  one prepared = resume (one_postgres conn prepared with pg)
-  exactly_one prepared = resume (exactly_one_postgres conn prepared with pg)
-  exec prepared = resume (exec_postgres conn prepared with pg)
-  transaction body = {
-    let body_repo = postgres_transaction_body conn
-    let result = Pgo.transaction conn (fun () -> body () with body_repo) with {pg_transaction, pg}
-    resume result
+#@ Build a production repository from `RepoConfig`. The returned handler contains
+#@ saga_pgo's query and transaction handlers plus the configured statement logger.
+pub fun build_repo : RepoConfig e -> Handler Repo needs {..e}
+build_repo (RepoConfig conn logging) = {
+  let trace = configured_trace logging
+  handler for Repo {
+    run prepared = resume (run_postgres conn prepared with {trace, pg})
+    all prepared = resume (all_postgres All conn prepared with {trace, pg})
+    one prepared = resume (one_postgres conn prepared with {trace, pg})
+    exactly_one prepared = resume (exactly_one_postgres conn prepared with {trace, pg})
+    exec prepared = resume (exec_postgres conn prepared with {trace, pg})
+    transaction body = {
+      let body_repo = postgres_transaction_body conn trace
+      let result =
+        Pgo.transaction conn (fun () -> body () with body_repo) with {pg_transaction, pg}
+      resume result
+    }
   }
 }
+
+#@ Build an unlogged production repository backed by `conn`. Equivalent to
+#@ `repo_config conn |> build_repo`.
+pub fun postgres_repo : Connection -> Handler Repo
+postgres_repo conn = build_repo (repo_config conn)
 
 # A logical transaction outcome used by repositories that do not own a real
 # database transaction. It mirrors saga_pgo's commit / returned-error / explicit
@@ -293,7 +399,11 @@ rejecting_repo message = handler for Repo {
 # `Repo` because its `load` field's type mentions that effect.
 record RelSpec {
   index: Int,
-  load: Connection -> List Dynamic -> Int -> Result Dynamic DbError needs {Postgres},
+  load: Connection
+    -> List Dynamic
+    -> Int
+    -> Result Dynamic DbError
+    needs {Postgres, QueryTrace},
 }
 
 #@ The query-building DSL. Its operations are performed with `!` inside the
@@ -1104,16 +1214,34 @@ scalar_subquery_maybe make = Core.sql_from_frag (scalar_subquery_frag make)
 
 # Execute a prepared query directly through saga_pgo. Kept private so every
 # public Kraken execution path goes through `Repo`.
-fun execute_postgres : Connection -> Prepared a -> Result (Returned Dynamic) QueryError
-  needs {Postgres}
-execute_postgres conn prepared =
-  Pgo.sql prepared.sql
-  |> Pgo.bind_values prepared.params
-  |> Pgo.execute conn
+fun execute_postgres : QueryKind
+  -> Connection
+  -> Prepared a
+  -> Result (Returned Dynamic) QueryError
+  needs {Postgres, QueryTrace}
+execute_postgres kind conn prepared = {
+  let started_us = monotonic_us ()
+  let returned =
+    Pgo.sql prepared.sql
+    |> Pgo.bind_values prepared.params
+    |> Pgo.execute conn
+  let result = case returned {
+    Ok value -> Ok value.count
+    Err err -> Err err
+  }
+  query_finished! (QueryLog {
+    kind: kind,
+    sql: prepared.sql,
+    param_count: List.length prepared.params,
+    duration_us: monotonic_us () - started_us,
+    result: result,
+  })
+  returned
+}
 
 fun run_postgres : Connection -> Prepared a -> Result (Returned Dynamic) QueryError
-  needs {Postgres}
-run_postgres conn prepared = execute_postgres conn prepared
+  needs {Postgres, QueryTrace}
+run_postgres conn prepared = execute_postgres Run conn prepared
 
 #@ Execute a prepared query and decode every row into an `a`. Returns `DbError` if
 #@ the query fails or any row fails to decode.
@@ -1123,10 +1251,14 @@ run_postgres conn prepared = execute_postgres conn prepared
 #@ children are batch-loaded (one extra query per relation) and grouped, and the
 #@ second pass resolves each relation slot to its matching children. This is the
 #@ classic preload — one query per relation level, never N+1.
-fun all_postgres : Connection -> Prepared a -> Result (List a) DbError needs {Postgres}
-all_postgres conn prepared =
+fun all_postgres : QueryKind
+  -> Connection
+  -> Prepared a
+  -> Result (List a) DbError
+  needs {Postgres, QueryTrace}
+all_postgres kind conn prepared =
   if prepared.noop then Ok []
-  else case execute_postgres conn prepared {
+  else case execute_postgres kind conn prepared {
     Err err -> Err (QueryFailed err)
     Ok returned -> decode_returned conn prepared returned.rows
   }
@@ -1139,7 +1271,7 @@ fun decode_returned : Connection
   -> Prepared a
   -> List Dynamic
   -> Result (List a) DbError
-  needs {Postgres}
+  needs {Postgres, QueryTrace}
 decode_returned conn prepared rows = case prepared.relations {
   [] -> decode_rows prepared.decode Core.empty_rel_data rows
   _ -> case rows {
@@ -1163,10 +1295,13 @@ decode_returned conn prepared rows = case prepared.relations {
 #@ loaded only for the returned row, not for every row the query matched. (The query
 #@ itself still runs unbounded — add `limit! 1` if you want the database to stop at
 #@ one row too.)
-fun one_postgres : Connection -> Prepared a -> Result (Maybe a) DbError needs {Postgres}
+fun one_postgres : Connection
+  -> Prepared a
+  -> Result (Maybe a) DbError
+  needs {Postgres, QueryTrace}
 one_postgres conn prepared =
   if prepared.noop then Ok Nothing
-  else case execute_postgres conn prepared {
+  else case execute_postgres One conn prepared {
     Err err -> Err (QueryFailed err)
     Ok returned -> case returned.rows {
       [] -> Ok Nothing
@@ -1183,10 +1318,13 @@ one_postgres conn prepared =
 #@ more than one row — for queries where any other count is a real error (a lookup
 #@ by primary key, an aggregate, a `RETURNING` from a single-row write). The row count
 #@ is checked before decoding, so a wrong count never loads relations or decodes rows.
-fun exactly_one_postgres : Connection -> Prepared a -> Result a DbError needs {Postgres}
+fun exactly_one_postgres : Connection
+  -> Prepared a
+  -> Result a DbError
+  needs {Postgres, QueryTrace}
 exactly_one_postgres conn prepared =
   if prepared.noop then Err (ExpectedOneRow 0)
-  else case execute_postgres conn prepared {
+  else case execute_postgres ExactlyOne conn prepared {
     Err err -> Err (QueryFailed err)
     Ok returned -> case returned.rows {
       [row] -> case decode_returned conn prepared [row] {
@@ -1201,9 +1339,12 @@ exactly_one_postgres conn prepared =
 # Execute a non-returning statement against PostgreSQL and return its affected-row
 # count. This lives beside the other private executors so `Kraken.Write` remains a
 # query-construction module and does not need to implement a `Repo` operation.
-fun exec_postgres : Connection -> Prepared Unit -> Result Int DbError needs {Postgres}
+fun exec_postgres : Connection
+  -> Prepared Unit
+  -> Result Int DbError
+  needs {Postgres, QueryTrace}
 exec_postgres conn prepared = if prepared.noop then Ok 0
-  else case execute_postgres conn prepared {
+  else case execute_postgres Exec conn prepared {
     Ok returned -> Ok returned.count
     Err err -> Err (QueryFailed err)
   }
@@ -1266,7 +1407,11 @@ record RelationDef pcols ccols child k {
   # Run the batched child query for these parent keys and group the rows by their
   # foreign key into `Dict parent_key (List child)`. The `Maybe (ccols -> Expr)` is an
   # optional predicate `AND`-ed into the child `WHERE` to scope which children load.
-  load_children: Connection -> List k -> Maybe (ccols -> Expr) -> Result (Dict k (List child)) DbError needs {Postgres},
+  load_children: Connection
+    -> List k
+    -> Maybe (ccols -> Expr)
+    -> Result (Dict k (List child)) DbError
+    needs {Postgres, QueryTrace},
 }
 
 # Group `(fk, child)` pairs by FK, preserving each child's order within its group
@@ -1315,7 +1460,7 @@ relation_def child_table child_projection parent_key child_key = RelationDef {
       let (cols, state) = run empty_state
       let pair_projection =
         Core.project_pair (Core.col_projection (Core.as_sql (child_key cols))) (child_projection cols)
-      case all_postgres conn (prepare pair_projection state) {
+      case all_postgres Preload conn (prepare pair_projection state) {
         Err err -> Err err
         Ok pairs -> Ok (group_pairs pairs)
       }
@@ -1368,7 +1513,7 @@ relation_through_def join_table child_table child_projection parent_key join_par
       let ((join_cols, child_cols), state) = run empty_state
       let pair_projection =
         Core.project_pair (Core.col_projection (Core.as_sql (join_parent_fk join_cols))) (child_projection child_cols)
-      case all_postgres conn (prepare pair_projection state) {
+      case all_postgres Preload conn (prepare pair_projection state) {
         Err err -> Err err
         Ok pairs -> Ok (group_pairs pairs)
       }
@@ -1598,7 +1743,7 @@ fun load_rel_entries : Connection
   -> List Dynamic
   -> List RelSlot
   -> Result (List (Int, Dynamic)) DbError
-  needs {Postgres}
+  needs {Postgres, QueryTrace}
 load_rel_entries conn specs rows slots = case specs {
   [] -> Ok []
   spec :: rest -> case offset_for spec.index slots {

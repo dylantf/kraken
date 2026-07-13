@@ -1,5 +1,5 @@
 -module(kraken_unsafe).
--export([from_dynamic/1, to_dynamic/1, partial_apply/1, slice_all_null/3]).
+-export([from_dynamic/1, to_dynamic/1, monotonic_us/0, partial_apply/1, slice_all_null/3]).
 
 from_dynamic(Value) ->
     Value.
@@ -9,6 +9,9 @@ from_dynamic(Value) ->
 %% type-erasure boundary (parent keys and grouped children stored opaquely).
 to_dynamic(Value) ->
     Value.
+
+monotonic_us() ->
+    erlang:monotonic_time(microsecond).
 
 %% Saga types record constructors as curried functions, but nominal record
 %% constructors may lower to a single BEAM fun with arity N. Projection decoding

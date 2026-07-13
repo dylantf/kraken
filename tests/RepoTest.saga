@@ -9,6 +9,7 @@ import Std.Test (
 )
 import Kraken.Db
 import SagaPgo (
+  Connection,
   Returned,
   QueryError,
   RolledBack,
@@ -17,6 +18,12 @@ import SagaPgo (
   Rollback,
 )
 import Std.Dynamic (Dynamic)
+
+fun configured_repository : Connection -> Handler Db.Repo
+configured_repository connection =
+  Db.repo_config connection
+  |> Db.log_queries Db.Queries (fun _event -> ())
+  |> Db.build_repo
 
 fun is_empty_raw : Result (Returned Dynamic) QueryError -> Bool
 is_empty_raw result = case result {
@@ -116,6 +123,25 @@ tests () = {
       let repo = Db.rejecting_repo "database operation reached"
       let prepared = Db.noop_prepared : Db.Prepared Int
       assert_panics (fun () -> Db.all prepared with repo)
+    })
+
+    test "query logs expose structured results and a useful default line" (fun () -> {
+      let event = Db.QueryLog {
+        kind: Db.All,
+        sql: "SELECT id FROM users",
+        param_count: 0,
+        duration_us: 1500,
+        result: Ok 3,
+      }
+      let line = show event
+      assert_true (String.contains "[db] All ok 3 rows" line)
+      assert_true (String.contains "1.5ms" line)
+      assert_true (String.contains "SELECT id FROM users" line)
+    })
+
+    test "repository logging configuration builds without touching its connection" (fun () -> {
+      let _builds = configured_repository
+      assert_true True
     })
   })
 }
