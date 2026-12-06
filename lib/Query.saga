@@ -279,13 +279,15 @@ configured_trace logging = case logging {
 # The repository installed around a production transaction body. Every operation
 # uses the captured pool; saga_pgo routes it to the checked-out transaction
 # connection. A nested transaction is rejected without touching the outer one.
-fun postgres_transaction_body : Connection -> Handler QueryTrace -> Handler Repo
-postgres_transaction_body conn trace = handler for Repo {
-  run prepared = resume (run_postgres conn prepared with {trace, pg})
-  all prepared = resume (all_postgres All conn prepared with {trace, pg})
-  one prepared = resume (one_postgres conn prepared with {trace, pg})
-  exactly_one prepared = resume (exactly_one_postgres conn prepared with {trace, pg})
-  exec prepared = resume (exec_postgres conn prepared with {trace, pg})
+# Query events are left to the `QueryTrace` handler outside the transaction,
+# so the configured logger never runs under saga_pgo's transaction handlers.
+fun postgres_transaction_body : Connection -> Handler Repo needs {QueryTrace}
+postgres_transaction_body conn = handler for Repo needs {QueryTrace} {
+  run prepared = resume (run_postgres conn prepared with pg)
+  all prepared = resume (all_postgres All conn prepared with pg)
+  one prepared = resume (one_postgres conn prepared with pg)
+  exactly_one prepared = resume (exactly_one_postgres conn prepared with pg)
+  exec prepared = resume (exec_postgres conn prepared with pg)
   transaction _body = resume Err (TransactionFailed NestedTransaction)
 }
 
@@ -301,9 +303,9 @@ build_repo (RepoConfig conn logging) = {
     exactly_one prepared = resume (exactly_one_postgres conn prepared with {trace, pg})
     exec prepared = resume (exec_postgres conn prepared with {trace, pg})
     transaction body = {
-      let body_repo = postgres_transaction_body conn trace
+      let body_repo = postgres_transaction_body conn
       let result =
-        Pgo.transaction conn (fun () -> body () with body_repo) with {pg_transaction, pg}
+        Pgo.transaction conn (fun () -> body () with body_repo) with {pg_transaction, pg, trace}
       resume result
     }
   }
