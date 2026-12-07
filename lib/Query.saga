@@ -231,16 +231,15 @@ pub type DbError =
 #@ so application code performs queries and transactions through this one
 #@ connectionless capability. Applications with multiple databases can copy the
 #@ interface into distinct nominal effects with `neweffect`.
-pub effect Repo {
+pub effect Repo {..r} {
   fun run : Prepared a -> Result (Returned Dynamic) QueryError
   fun all : Prepared a -> Result (List a) DbError
   fun one : Prepared a -> Result (Maybe a) DbError
   fun exactly_one : Prepared a -> Result a DbError
   fun exec : Prepared Unit -> Result Int DbError
   fun transaction :
-    (Unit -> Result a e needs {Rollback e, ..r})
+    (Unit -> Result a e needs {Repo, Rollback e, ..r})
     -> Result a (TransactionError e)
-    needs {..r}
 }
 
 # Private instrumentation between Kraken's typed executors and the production
@@ -1770,7 +1769,7 @@ load_rel_entries conn specs rows slots = case specs {
 pub fun transaction :
   (Unit -> Result a e needs {Repo, Rollback e, ..r})
   -> Result a (TransactionError e)
-  needs {Repo, ..r}
+  needs {Repo {..r}}
 transaction body = transaction! body
 
 # Decode every row with the given relation data (the second pass when relations are
