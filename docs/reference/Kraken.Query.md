@@ -24,6 +24,62 @@ round trip — built for empty bulk operations (e.g. `Db.insert_all` on `[]`),
 where there is no valid SQL to send. `all` short-circuits to `Ok []`, `exec` to
 `Ok 0`; everything else carries `noop: False`.
 
+### QueryLogMode
+
+```saga
+type QueryLogMode =
+  | Errors
+  | Queries
+  deriving (Eq, Debug)
+```
+
+How much PostgreSQL execution logging a configured repository emits.
+`Errors` emits only rejected statements; `Queries` emits every statement.
+Parameter values are never included because they commonly contain secrets or
+personally identifiable data.
+
+### QueryKind
+
+```saga
+type QueryKind =
+  | Run
+  | All
+  | One
+  | ExactlyOne
+  | Exec
+  | Preload
+  deriving (Eq, Show, Debug)
+```
+
+The repository operation responsible for executing a physical SQL statement.
+Relation preloads are identified separately because one `all`/`one` call can
+execute a parent statement followed by one or more preload statements.
+
+### QueryLog
+
+```saga
+record QueryLog {
+  kind: QueryKind,
+  sql: String,
+  param_count: Int,
+  duration_us: Int,
+  result: Result Int QueryError
+}
+```
+
+A completed physical PostgreSQL statement. On success `result` contains the
+row/affected count reported by PostgreSQL; on failure it contains the original
+`QueryError`. SQL parameters remain redacted, but their count is available.
+
+### RepoConfig
+
+```saga
+opaque type RepoConfig e
+```
+
+Configuration for a production repository. Start with `repo_config`, optionally
+add a structured query sink with `log_queries`, then call `build_repo`.
+
 ### DbError
 
 ```saga
@@ -88,13 +144,13 @@ the relation automatically (and a to-many can't be mis-consumed as one).
 ### Repo
 
 ```saga
-effect Repo {
+effect Repo {..r} {
   fun run : Prepared a -> Result (Returned Dynamic) QueryError
   fun all : Prepared a -> Result (List a) DbError
   fun one : Prepared a -> Result (Maybe a) DbError
   fun exactly_one : Prepared a -> Result a DbError
   fun exec : Prepared Unit -> Result Int DbError
-  fun transaction : Unit -> Result a e needs {Rollback e, ..r} -> Result a (TransactionError e) needs {..r}
+  fun transaction : (Unit -> Result a e needs {Repo, Rollback e, ..r}) -> Result a (TransactionError e)
 }
 ```
 
@@ -110,8 +166,8 @@ effect QueryBuild {
   fun from : Table cols -> cols
   fun bind_derived : DerivedTable scope -> scope
   fun define_cte : DerivedCte scope -> Table scope
-  fun inner_join : Table cols -> cols -> Expr -> cols
-  fun left_join : Table cols -> cols -> Expr -> Nullable cols
+  fun inner_join : Table cols -> (cols -> Expr) -> cols
+  fun left_join : Table cols -> (cols -> Expr) -> Nullable cols
   fun distinct : Unit -> Unit
   fun distinct_on : List Group -> Unit
   fun where_ : Expr -> Unit
@@ -144,6 +200,24 @@ execute with ordinary rollback semantics.
 
 ## Functions
 
+### repo_config
+
+```saga
+fun repo_config : Connection -> RepoConfig e
+```
+
+Begin configuring a production repository for `conn`. Logging is disabled until
+`log_queries` is applied.
+
+### log_queries
+
+```saga
+fun log_queries : QueryLogMode -> (QueryLog -> Unit needs {..e}) -> RepoConfig r -> RepoConfig e needs {..e}
+```
+
+Enable structured query logging. The sink may raise application-owned effects;
+Kraken does not define or require an application logging effect.
+
 ### noop_prepared
 
 ```saga
@@ -155,15 +229,23 @@ without hitting the database. Polymorphic in the row type, so it serves both
 `Prepared Unit` (non-returning) and `Prepared row` (returning) empty batches.
 Its `decode` is never invoked (there are no rows), so it just reports an error.
 
+### build_repo
+
+```saga
+fun build_repo : RepoConfig e -> Handler Repo needs {..e}
+```
+
+Build a production repository from `RepoConfig`. The returned handler contains
+saga_pgo's query and transaction handlers plus the configured statement logger.
+
 ### postgres_repo
 
 ```saga
 fun postgres_repo : Connection -> Handler Repo
 ```
 
-Build a production repository backed by `conn`. The returned handler contains
-saga_pgo's query and transaction handlers; application code installs only this
-one connection-bound Kraken handler.
+Build an unlogged production repository backed by `conn`. Equivalent to
+`repo_config conn |> build_repo`.
 
 ### rejecting_repo
 
@@ -189,7 +271,7 @@ type `all`/`one` decode. It is the closing expression of a `query` /
 ### query
 
 ```saga
-fun query : Unit -> Select row needs {QueryBuild} -> Prepared row
+fun query : (Unit -> Select row needs {QueryBuild}) -> Prepared row
 ```
 
 Build a `Prepared` query from a builder closure. The closure performs
@@ -199,7 +281,7 @@ the type selected determines the row type that `all`/`one` will decode.
 ### full_join_query
 
 ```saga
-fun full_join_query : Table colsA -> Table colsB -> colsA -> colsB -> Expr -> (Nullable colsA, Nullable colsB) -> Select row needs {QueryBuild} -> Prepared row
+fun full_join_query : Table colsA -> Table colsB -> (colsA -> colsB -> Expr) -> ((Nullable colsA, Nullable colsB) -> Select row needs {QueryBuild}) -> Prepared row
 ```
 
 Build a FULL OUTER JOIN query between two tables. A full join is symmetric (no
@@ -226,7 +308,7 @@ department: Db.read_nullable dept department_row,
 ### from_subquery_as
 
 ```saga
-fun from_subquery_as : String -> scope -> Unit -> Select row needs {QueryBuild} -> scope needs {QueryBuild}
+fun from_subquery_as : (String -> scope) -> (Unit -> Select row needs {QueryBuild}) -> scope needs {QueryBuild}
 ```
 
 Use a subquery as a derived table in `FROM`. Until projection literals can
@@ -246,7 +328,7 @@ tables get an `s`-prefixed alias so they never clash with the outer `t`-aliases.
 ### cte_as
 
 ```saga
-fun cte_as : String -> String -> scope -> Unit -> Select row needs {QueryBuild} -> Table scope needs {QueryBuild}
+fun cte_as : String -> (String -> scope) -> (Unit -> Select row needs {QueryBuild}) -> Table scope needs {QueryBuild}
 ```
 
 Define a named CTE and get back a `Table` handle for it. The builder closure is
@@ -269,7 +351,7 @@ tables get an `s`-prefixed alias so they never clash with the outer `t`-aliases.
 ### map_prepared
 
 ```saga
-fun map_prepared : row -> out -> Prepared row -> Prepared out
+fun map_prepared : (row -> out) -> Prepared row -> Prepared out
 ```
 
 Map a prepared query's decoded rows through `transform`. The SQL and parameters
@@ -286,7 +368,7 @@ fun number_parts : List SqlPart -> (String, List Value)
 ### exists
 
 ```saga
-fun exists : Unit -> a needs {QueryBuild} -> Expr needs {QueryBuild}
+fun exists : (Unit -> a needs {QueryBuild}) -> Expr needs {QueryBuild}
 ```
 
 A correlated `EXISTS (…)` subquery predicate. The builder closure uses the same
@@ -304,7 +386,7 @@ where_! (Db.eq_col p.author_id u.id)
 ### not_exists
 
 ```saga
-fun not_exists : Unit -> a needs {QueryBuild} -> Expr needs {QueryBuild}
+fun not_exists : (Unit -> a needs {QueryBuild}) -> Expr needs {QueryBuild}
 ```
 
 The negation of `exists`: `NOT EXISTS (…)`.
@@ -312,7 +394,7 @@ The negation of `exists`: `NOT EXISTS (…)`.
 ### in_subquery
 
 ```saga
-fun in_subquery : input -> Unit -> col needs {QueryBuild} -> Expr needs {QueryBuild} where {input: ToSql a, col: ToSql a}
+fun in_subquery : input -> (Unit -> col needs {QueryBuild}) -> Expr needs {QueryBuild} where {input: ToSql a, col: ToSql a}
 ```
 
 `<input> IN (subquery)`. The subquery closure ends by *returning* the single
@@ -327,7 +409,7 @@ p.author_id
 ### not_in_subquery
 
 ```saga
-fun not_in_subquery : input -> Unit -> col needs {QueryBuild} -> Expr needs {QueryBuild} where {input: ToSql a, col: ToSql a}
+fun not_in_subquery : input -> (Unit -> col needs {QueryBuild}) -> Expr needs {QueryBuild} where {input: ToSql a, col: ToSql a}
 ```
 
 The negation of `in_subquery`: `<input> NOT IN (subquery)`.
@@ -335,7 +417,7 @@ The negation of `in_subquery`: `<input> NOT IN (subquery)`.
 ### scalar_subquery
 
 ```saga
-fun scalar_subquery : Unit -> col needs {QueryBuild} -> Core.Sql a needs {QueryBuild} where {col: ToSql a, a: Core.PgType}
+fun scalar_subquery : (Unit -> col needs {QueryBuild}) -> Core.Sql a needs {QueryBuild} where {col: ToSql a, a: Core.PgType}
 ```
 
 A scalar subquery used as a value: `(SELECT <col> FROM …)` wrapped as a `Sql a`,
@@ -353,7 +435,7 @@ decoding fails at runtime; use `scalar_subquery_maybe` (which types that as
 ### scalar_subquery_maybe
 
 ```saga
-fun scalar_subquery_maybe : Unit -> col needs {QueryBuild} -> Core.Sql (Maybe a) needs {QueryBuild} where {col: ToSql a, a: Core.PgType}
+fun scalar_subquery_maybe : (Unit -> col needs {QueryBuild}) -> Core.Sql (Maybe a) needs {QueryBuild} where {col: ToSql a, a: Core.PgType}
 ```
 
 Like `scalar_subquery`, but types the result as `Sql (Maybe a)` — the honest type
@@ -421,7 +503,7 @@ with `RETURNING` should instead be decoded with `all`, `one`, or `exactly_one`.
 ### has_many
 
 ```saga
-fun has_many : Table ccols -> ccols -> Projection child -> pcols -> pk -> ccols -> ck -> Relation pcols ccols child k where {k: Core.PgType + Eq, pk: ToSql k, ck: ToSql k}
+fun has_many : Table ccols -> (ccols -> Projection child) -> (pcols -> pk) -> (ccols -> ck) -> Relation pcols ccols child k where {k: Core.PgType + Eq, pk: ToSql k, ck: ToSql k}
 ```
 
 Define a has-many relation: a parent-key column matched to the child's foreign-key
@@ -433,7 +515,7 @@ the ordinary `all`. Consume with `preload` → `List child`.
 ### has_many_through
 
 ```saga
-fun has_many_through : Table jcols -> Table ccols -> ccols -> Projection child -> pcols -> pk -> jcols -> jpk -> jcols -> jck -> ccols -> ck -> RelationThrough pcols jcols ccols child k link where {k: Core.PgType + Eq, link: Core.PgType, pk: ToSql k, jpk: ToSql k, jck: ToSql link, ck: ToSql link}
+fun has_many_through : Table jcols -> Table ccols -> (ccols -> Projection child) -> (pcols -> pk) -> (jcols -> jpk) -> (jcols -> jck) -> (ccols -> ck) -> RelationThrough pcols jcols ccols child k link where {k: Core.PgType + Eq, link: Core.PgType, pk: ToSql k, jpk: ToSql k, jck: ToSql link, ck: ToSql link}
 ```
 
 Define a many-to-many relation through a join table. The generated child query
@@ -450,7 +532,7 @@ relation with the parent/child tables and join-key accessors swapped.
 ### belongs_to
 
 ```saga
-fun belongs_to : Table ccols -> ccols -> Projection child -> pcols -> pk -> ccols -> ck -> RelationOne pcols ccols child k where {k: Core.PgType + Eq, pk: ToSql k, ck: ToSql k}
+fun belongs_to : Table ccols -> (ccols -> Projection child) -> (pcols -> pk) -> (ccols -> ck) -> RelationOne pcols ccols child k where {k: Core.PgType + Eq, pk: ToSql k, ck: ToSql k}
 ```
 
 Define a belongs-to relation: the parent holds the foreign key pointing at the
@@ -462,7 +544,7 @@ post_author = Db.belongs_to users users_row (fun p -> p.author_id) (fun u -> u.i
 ### has_one
 
 ```saga
-fun has_one : Table ccols -> ccols -> Projection child -> pcols -> pk -> ccols -> ck -> RelationOne pcols ccols child k where {k: Core.PgType + Eq, pk: ToSql k, ck: ToSql k}
+fun has_one : Table ccols -> (ccols -> Projection child) -> (pcols -> pk) -> (ccols -> ck) -> RelationOne pcols ccols child k where {k: Core.PgType + Eq, pk: ToSql k, ck: ToSql k}
 ```
 
 Define a has-one relation: like `has_many` (the child holds the foreign key) but at
@@ -505,7 +587,7 @@ Pull a to-one relation into the current query, yielding `Maybe child`.
 ### preload_where
 
 ```saga
-fun preload_where : Relation pcols ccols child k -> pcols -> ccols -> Expr -> Preloaded (List child) needs {QueryBuild} where {k: Eq}
+fun preload_where : Relation pcols ccols child k -> pcols -> (ccols -> Expr) -> Preloaded (List child) needs {QueryBuild} where {k: Eq}
 ```
 
 Like `preload`, but scopes the loaded children with a predicate over the child's
@@ -522,19 +604,19 @@ posts: Db.read_preloaded posts,
 ### preload_through_where
 
 ```saga
-fun preload_through_where : RelationThrough pcols jcols ccols child k link -> pcols -> ccols -> Expr -> Preloaded (List child) needs {QueryBuild} where {k: Eq}
+fun preload_through_where : RelationThrough pcols jcols ccols child k link -> pcols -> (ccols -> Expr) -> Preloaded (List child) needs {QueryBuild} where {k: Eq}
 ```
 
 ### preload_one_where
 
 ```saga
-fun preload_one_where : RelationOne pcols ccols child k -> pcols -> ccols -> Expr -> Preloaded (Maybe child) needs {QueryBuild} where {k: Eq}
+fun preload_one_where : RelationOne pcols ccols child k -> pcols -> (ccols -> Expr) -> Preloaded (Maybe child) needs {QueryBuild} where {k: Eq}
 ```
 
 ### transaction
 
 ```saga
-fun transaction : Unit -> Result a e needs {Repo, Rollback e, ..r} -> Result a (TransactionError e) needs {Repo, ..r}
+fun transaction : (Unit -> Result a e needs {Repo, Rollback e, ..r}) -> Result a (TransactionError e) needs {Repo {..r}}
 ```
 
 Run `body` inside a database transaction. Every Kraken operation the body
@@ -544,3 +626,4 @@ commits if `body` returns `Ok` and rolls back if it returns `Err`.
 Body errors are returned as `RolledBack e`; failures before the body starts
 are returned as `TransactionFailed QueryError`. `rollback! e` is available
 inside the body for an early non-resuming rollback.
+

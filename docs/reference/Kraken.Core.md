@@ -340,7 +340,7 @@ fun jsonb_to_value : Jsonb a -> a
 ### encode_via
 
 ```saga
-fun encode_via : a -> b -> a -> Value where {b: PgType}
+fun encode_via : (a -> b) -> a -> Value where {b: PgType}
 ```
 
 Encode `a` by mapping it to a representation `b` that already has `PgType`.
@@ -349,7 +349,7 @@ The forward direction is total: `encode_via to_rep`.
 ### decode_via
 
 ```saga
-fun decode_via : b -> Result a String -> Decoder a where {b: PgType}
+fun decode_via : (b -> Result a String) -> Decoder a where {b: PgType}
 ```
 
 Decode `a` from a representation `b` that has `PgType`, via a *fallible*
@@ -500,7 +500,7 @@ fun table : String -> Table cols where {cols: ColumnSet}
 ### cte_table
 
 ```saga
-fun cte_table : String -> String -> cols -> Table cols
+fun cte_table : String -> (String -> cols) -> Table cols
 ```
 
 Build a `Table` whose columns come from a supplied scope-builder rather than a
@@ -652,7 +652,7 @@ Look up a relation's grouped children (still opaque) by its index.
 ### make_preloaded
 
 ```saga
-fun make_preloaded : SelectItem -> RelData -> Int -> Dynamic -> Result (out, List RelSlot) DecodeError -> Preloaded out
+fun make_preloaded : SelectItem -> (RelData -> Int -> Dynamic -> Result (out, List RelSlot) DecodeError) -> Preloaded out
 ```
 
 Build a `Preloaded` field from its injected parent-key column and a resolver. The
@@ -662,7 +662,7 @@ to-many/to-one shaping, so `Preloaded` is parameterized only by the output `out`
 ### map
 
 ```saga
-fun map : a -> b -> Projection a -> Projection b
+fun map : (a -> b) -> Projection a -> Projection b
 ```
 
 ### selection
@@ -674,7 +674,7 @@ fun selection : Selection
 ### projection_into
 
 ```saga
-fun projection_into : a -> b -> Projection (a -> b)
+fun projection_into : (a -> b) -> Projection (a -> b)
 ```
 
 Start building a projection for a constructor. This is the explicit primitive
@@ -1251,7 +1251,7 @@ fun projection_selections : Projection a -> List SelectItem
 ### make_projection
 
 ```saga
-fun make_projection : List SelectItem -> Int -> RelData -> Int -> Dynamic -> Result (a, List RelSlot) DecodeError -> Projection a
+fun make_projection : List SelectItem -> Int -> (RelData -> Int -> Dynamic -> Result (a, List RelSlot) DecodeError) -> Projection a
 ```
 
 Build a `Projection` from explicit selections, width, and a relation-aware
@@ -1289,7 +1289,7 @@ projection construction or by the generated select item.
 ### read_nullable
 
 ```saga
-fun read_nullable : Nullable cols -> cols -> Projection a -> Projection (Maybe a)
+fun read_nullable : Nullable cols -> (cols -> Projection a) -> Projection (Maybe a)
 ```
 
 Project a nullable scope through a whole-row projection. This keeps the left
@@ -1299,7 +1299,7 @@ a scope directly at a `select` site.
 ### read_maybe
 
 ```saga
-fun read_maybe : Nullable cols -> cols -> input -> Projection (Maybe a) where {input: ToSql a}
+fun read_maybe : Nullable cols -> (cols -> input) -> Projection (Maybe a) where {input: ToSql a}
 ```
 
 Project one SQL-like value from a nullable scope as `Maybe a`. This is the
@@ -1516,3 +1516,4 @@ fun lead : input -> Window -> Sql (Maybe a) where {input: ToSql a, a: PgType}
 
 `LEAD(<input>) OVER (<window>)` — the value from the next row in the window
 (NULL on the last row, hence `Maybe a`).
+

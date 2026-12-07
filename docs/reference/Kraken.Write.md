@@ -93,7 +93,7 @@ fun insert_field : String -> InsertInput slot -> InsertOf (slot -> row) -> Inser
 ### writer
 
 ```saga
-fun writer : cols -> input -> List InsertCell -> Writer cols input
+fun writer : (cols -> input -> List InsertCell) -> Writer cols input
 ```
 
 ### set
@@ -144,7 +144,7 @@ names via `ColumnSet.column_names` (identity by default).
 ### insert_with_writer_returning
 
 ```saga
-fun insert_with_writer_returning : Table cols -> Writer cols input -> input -> cols -> Projection row -> Prepared row
+fun insert_with_writer_returning : Table cols -> Writer cols input -> input -> (cols -> Projection row) -> Prepared row
 ```
 
 Like `insert_with_writer`, but appends a `RETURNING` clause built from the projection
@@ -154,7 +154,7 @@ is a `Prepared row`; run it with `Db.one` (single insert) or `Db.all`.
 ### insert_returning
 
 ```saga
-fun insert_returning : Table cols -> InsertOf insert_row -> cols -> Projection row -> Prepared row where {cols: ColumnSet}
+fun insert_returning : Table cols -> InsertOf insert_row -> (cols -> Projection row) -> Prepared row where {cols: ColumnSet}
 ```
 
 Like `insert`, but appends a `RETURNING` clause.
@@ -190,7 +190,7 @@ for a default without changing the shared column list.
 ### insert_all_with_writer_returning
 
 ```saga
-fun insert_all_with_writer_returning : Table cols -> Writer cols input -> List input -> cols -> Projection row -> Prepared row
+fun insert_all_with_writer_returning : Table cols -> Writer cols input -> List input -> (cols -> Projection row) -> Prepared row
 ```
 
 Like `insert_all_with_writer`, but appends a `RETURNING` clause built from the projection
@@ -201,7 +201,7 @@ that `Db.all` short-circuits to `Ok []` (no round trip).
 ### insert_all_returning
 
 ```saga
-fun insert_all_returning : Table cols -> List (InsertOf insert_row) -> cols -> Projection row -> Prepared row where {cols: ColumnSet}
+fun insert_all_returning : Table cols -> List (InsertOf insert_row) -> (cols -> Projection row) -> Prepared row where {cols: ColumnSet}
 ```
 
 Like `insert_all`, but appends a `RETURNING` clause.
@@ -209,7 +209,7 @@ Like `insert_all`, but appends a `RETURNING` clause.
 ### insert_with_writer_on_conflict_do_nothing
 
 ```saga
-fun insert_with_writer_on_conflict_do_nothing : Table cols -> Writer cols input -> input -> cols -> List ColRef -> Prepared Unit
+fun insert_with_writer_on_conflict_do_nothing : Table cols -> Writer cols input -> input -> (cols -> List ColRef) -> Prepared Unit
 ```
 
 `INSERT ... ON CONFLICT (<target>) DO NOTHING` — insert the row unless it would
@@ -219,7 +219,7 @@ callback names the conflict columns with `Db.ref` (e.g. `fun u -> [Db.ref u.emai
 ### insert_on_conflict_do_nothing
 
 ```saga
-fun insert_on_conflict_do_nothing : Table cols -> InsertOf row -> cols -> List ColRef -> Prepared Unit where {cols: ColumnSet}
+fun insert_on_conflict_do_nothing : Table cols -> InsertOf row -> (cols -> List ColRef) -> Prepared Unit where {cols: ColumnSet}
 ```
 
 `INSERT ... ON CONFLICT (<target>) DO NOTHING` for `InsertOf`.
@@ -227,7 +227,7 @@ fun insert_on_conflict_do_nothing : Table cols -> InsertOf row -> cols -> List C
 ### upsert_with_writer
 
 ```saga
-fun upsert_with_writer : Table cols -> Writer cols input -> input -> cols -> List ColRef -> Prepared Unit
+fun upsert_with_writer : Table cols -> Writer cols input -> input -> (cols -> List ColRef) -> Prepared Unit
 ```
 
 Upsert: `INSERT ... ON CONFLICT (<target>) DO UPDATE SET <rest> = EXCLUDED.<rest>`.
@@ -239,7 +239,7 @@ with `Db.ref`. Panics at build time if the target covers every inserted column
 ### upsert
 
 ```saga
-fun upsert : Table cols -> InsertOf row -> cols -> List ColRef -> Prepared Unit where {cols: ColumnSet}
+fun upsert : Table cols -> InsertOf row -> (cols -> List ColRef) -> Prepared Unit where {cols: ColumnSet}
 ```
 
 Upsert for `InsertOf`.
@@ -247,7 +247,7 @@ Upsert for `InsertOf`.
 ### insert_with_writer_on_conflict_do_nothing_returning
 
 ```saga
-fun insert_with_writer_on_conflict_do_nothing_returning : Table cols -> Writer cols input -> input -> cols -> List ColRef -> cols -> Projection row -> Prepared row
+fun insert_with_writer_on_conflict_do_nothing_returning : Table cols -> Writer cols input -> input -> (cols -> List ColRef) -> (cols -> Projection row) -> Prepared row
 ```
 
 Like `insert_on_conflict_do_nothing`, but appends a `RETURNING` clause. Note a
@@ -257,7 +257,7 @@ skipped (conflicting) row produces *no* returned row, so `Db.one` yields
 ### insert_on_conflict_do_nothing_returning
 
 ```saga
-fun insert_on_conflict_do_nothing_returning : Table cols -> InsertOf insert_row -> cols -> List ColRef -> cols -> Projection row -> Prepared row where {cols: ColumnSet}
+fun insert_on_conflict_do_nothing_returning : Table cols -> InsertOf insert_row -> (cols -> List ColRef) -> (cols -> Projection row) -> Prepared row where {cols: ColumnSet}
 ```
 
 Returning variant of `insert_on_conflict_do_nothing`.
@@ -265,7 +265,7 @@ Returning variant of `insert_on_conflict_do_nothing`.
 ### upsert_with_writer_returning
 
 ```saga
-fun upsert_with_writer_returning : Table cols -> Writer cols input -> input -> cols -> List ColRef -> cols -> Projection row -> Prepared row
+fun upsert_with_writer_returning : Table cols -> Writer cols input -> input -> (cols -> List ColRef) -> (cols -> Projection row) -> Prepared row
 ```
 
 Like `upsert`, but appends a `RETURNING` clause built from the projection
@@ -275,7 +275,7 @@ always yields the resulting row.
 ### upsert_returning
 
 ```saga
-fun upsert_returning : Table cols -> InsertOf insert_row -> cols -> List ColRef -> cols -> Projection row -> Prepared row where {cols: ColumnSet}
+fun upsert_returning : Table cols -> InsertOf insert_row -> (cols -> List ColRef) -> (cols -> Projection row) -> Prepared row where {cols: ColumnSet}
 ```
 
 Returning variant of `upsert`.
@@ -283,7 +283,7 @@ Returning variant of `upsert`.
 ### upsert_set_with_writer
 
 ```saga
-fun upsert_set_with_writer : Table cols -> Writer cols input -> input -> cols -> ConflictTarget -> cols -> List SetExpr -> Prepared Unit
+fun upsert_set_with_writer : Table cols -> Writer cols input -> input -> (cols -> ConflictTarget) -> (cols -> List SetExpr) -> Prepared Unit
 ```
 
 Upsert with an explicit `DO UPDATE SET`: update only the columns you list, to
@@ -297,7 +297,7 @@ default, use `upsert` instead.
 ### upsert_set
 
 ```saga
-fun upsert_set : Table cols -> InsertOf row -> cols -> ConflictTarget -> cols -> List SetExpr -> Prepared Unit where {cols: ColumnSet}
+fun upsert_set : Table cols -> InsertOf row -> (cols -> ConflictTarget) -> (cols -> List SetExpr) -> Prepared Unit where {cols: ColumnSet}
 ```
 
 `InsertOf` variant of `upsert_set`.
@@ -305,7 +305,7 @@ fun upsert_set : Table cols -> InsertOf row -> cols -> ConflictTarget -> cols ->
 ### upsert_set_with_writer_returning
 
 ```saga
-fun upsert_set_with_writer_returning : Table cols -> Writer cols input -> input -> cols -> ConflictTarget -> cols -> List SetExpr -> cols -> Projection row -> Prepared row
+fun upsert_set_with_writer_returning : Table cols -> Writer cols input -> input -> (cols -> ConflictTarget) -> (cols -> List SetExpr) -> (cols -> Projection row) -> Prepared row
 ```
 
 Like `upsert_set`, but appends a `RETURNING` clause built from the projection
@@ -314,7 +314,7 @@ callback. Yields the resulting row (inserted or updated) via `Db.one`.
 ### upsert_set_returning
 
 ```saga
-fun upsert_set_returning : Table cols -> InsertOf insert_row -> cols -> ConflictTarget -> cols -> List SetExpr -> cols -> Projection row -> Prepared row where {cols: ColumnSet}
+fun upsert_set_returning : Table cols -> InsertOf insert_row -> (cols -> ConflictTarget) -> (cols -> List SetExpr) -> (cols -> Projection row) -> Prepared row where {cols: ColumnSet}
 ```
 
 Returning variant of `upsert_set`.
@@ -322,7 +322,7 @@ Returning variant of `upsert_set`.
 ### update
 
 ```saga
-fun update : Table cols -> cols -> Unit needs {Update} -> Prepared Unit
+fun update : Table cols -> (cols -> Unit needs {Update}) -> Prepared Unit
 ```
 
 Build an UPDATE statement. Columns are referenced through the callback's
@@ -331,7 +331,7 @@ column record; `set!`/`where_!` describe the assignments and row filter.
 ### update_returning
 
 ```saga
-fun update_returning : Table cols -> cols -> Unit needs {Update} -> cols -> Projection row -> Prepared row
+fun update_returning : Table cols -> (cols -> Unit needs {Update}) -> (cols -> Projection row) -> Prepared row
 ```
 
 Like `update`, but appends a `RETURNING` clause built from the projection
@@ -352,7 +352,7 @@ the table's columns.
 ### delete
 
 ```saga
-fun delete : Table cols -> cols -> Expr -> Prepared Unit
+fun delete : Table cols -> (cols -> Expr) -> Prepared Unit
 ```
 
 Build a DELETE statement. The predicate callback receives the table's columns.
@@ -360,7 +360,7 @@ Build a DELETE statement. The predicate callback receives the table's columns.
 ### delete_returning
 
 ```saga
-fun delete_returning : Table cols -> cols -> Expr -> cols -> Projection row -> Prepared row
+fun delete_returning : Table cols -> (cols -> Expr) -> (cols -> Projection row) -> Prepared row
 ```
 
 Like `delete`, but appends a `RETURNING` clause built from the projection
